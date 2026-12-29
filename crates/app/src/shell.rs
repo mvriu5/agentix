@@ -1,0 +1,351 @@
+//! The window: title bar, the open canvas, the composer and the menus.
+
+use crate::{
+    board::Board,
+    canvas::{CanvasView, TITLEBAR},
+    input::{self, Input, InputEvent},
+    menus::Menu,
+    prefs::Prefs,
+    store::{Placement, Store},
+    titlebar,
+};
+use agentix_blocks::theme;
+use gpui::{
+    AnyView, App, ClickEvent, Context, Div, Entity, Focusable, KeyBinding, KeyDownEvent,
+    StyleRefinement, Subscription, Window, WindowBounds, actions, div, linear_color_stop,
+    linear_gradient, prelude::*, px,
+};
+use std::{cell::Cell, rc::Rc, sync::Arc};
+
+actions!(
+    shell,
+    [
+        Cancel,
+        NewCanvas,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
+        FocusNext,
+        FocusPrevious
+    ]
+);
+
+pub fn bind_keys(cx: &mut App) {
+    let shell = Some("Shell");
+    let canvas = Some("Shell && !Input");
+    cx.bind_keys([
+        KeyBinding::new("escape", Cancel, shell),
+        KeyBinding::new("ctrl-n", NewCanvas, shell),
+        KeyBinding::new("ctrl-=", ZoomIn, shell),
+        KeyBinding::new("ctrl-+", ZoomIn, shell),
+        KeyBinding::new("ctrl--", ZoomOut, shell),
+        KeyBinding::new("ctrl-0", ZoomReset, shell),
+        KeyBinding::new("tab", FocusNext, shell),
+        KeyBinding::new("shift-tab", FocusPrevious, shell),
+        KeyBinding::new("ctrl-z", input::Undo, shell),
+        KeyBinding::new("ctrl-shift-z", input::Redo, shell),
+        KeyBinding::new("ctrl-y", input::Redo, shell),
+        KeyBinding::new("ctrl-v", input::Paste, canvas),
+        KeyBinding::new("backspace", input::Backspace, canvas),
+        KeyBinding::new("delete", input::Delete, canvas),
+    ]);
+}
+
+pub struct Shell {
+    pub prefs: Entity<Prefs>,
+    pub board: Entity<Board>,
+    pub canvas: Entity<CanvasView>,
+    pub input: Entity<Input>,
+    pub menu: Menu,
+    /// Canvases that are not shown while their agent still writes.
+    pub background: Vec<Entity<Board>>,
+    /// Height the composer covers at the bottom of the canvas.
+    pub covered: Rc<Cell<f32>>,
+    board_events: Subscription,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Shell {
+    pub fn new(store: Arc<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let prefs = cx.new(|_| Prefs::new(store.clone()));
+        let last = prefs.read(cx).settings.last.clone();
+        // Two windows must not write the same file, so a second one starts empty.
+        let last = last.filter(|_| store.is_first());
+        let document = last.as_ref().and_then(|id| store.load(id));
+        let id = last
+            .filter(|_| document.is_some())
+            .unwrap_or_else(|| store.new_id());
+        prefs.update(cx, |prefs, cx| {
+            prefs.change(cx, |settings| settings.last = Some(id.clone()));
+        });
+        let board = cx.new(|cx| Board::new(id, document, prefs.clone(), cx));
+        let input = cx.new(|cx| Input::new("Was möchtest du sehen?", true, cx));
+        let covered = Rc::new(Cell::new(150.));
+        let canvas = cx.new(|cx| {
+            CanvasView::new(board.clone(), input.clone(), covered.clone(), window, cx)
+        });
+        window.focus(&input.focus_handle(cx), cx);
+        // The shell is gone with its window, so quitting would come too late to save.
+        let shell = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            let _ = shell.update(cx, |shell, cx| shell.flush(cx));
+            true
+        });
+        let subscriptions = vec![
+            cx.observe(&prefs, |_, _, cx| cx.notify()),
+            cx.subscribe(&input, |shell, _, event, cx| match event {
+                InputEvent::Submit => shell.submit(cx),
+                InputEvent::Changed => cx.notify(),
+            }),
+            cx.observe_window_bounds(window, |shell, window, cx| {
+                let placement = placement(window);
+                shell.prefs.update(cx, |prefs, cx| {
+                    prefs.change(cx, |settings| settings.window = Some(placement));
+                });
+            }),
+            // A button that had the focus may disappear.
+            cx.on_focus_lost(window, |shell, window, cx| {
+                window.focus(&shell.input.focus_handle(cx), cx);
+            }),
+            cx.on_app_quit(|shell, cx| {
+                shell.flush(cx);
+                async {}
+            }),
+        ];
+        let board_events = cx.observe(&board, |_, _, cx| cx.notify());
+        Self {
+            prefs,
+            board,
+            canvas,
+            input,
+            menu: Menu::None,
+            background: vec![],
+            covered,
+            board_events,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// Every canvas that is in memory.
+    pub fn boards(&self) -> impl Iterator<Item = &Entity<Board>> {
+        self.background.iter().chain(std::iter::once(&self.board))
+    }
+
+    fn flush(&mut self, cx: &mut Context<Self>) {
+        for board in self.boards() {
+            board.update(cx, |board, _| board.flush());
+        }
+        self.prefs.update(cx, |prefs, _| prefs.flush());
+    }
+
+    pub fn submit(&mut self, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).text().trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        self.input.update(cx, |input, cx| input.set_text("", cx));
+        self.board.update(cx, |board, cx| board.send(text, cx));
+    }
+
+    /// Shows another canvas. The current one keeps working if its agent still writes.
+    pub fn open(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = Menu::None;
+        window.focus(&self.input.focus_handle(cx), cx);
+        if id.as_ref() == Some(&self.board.read(cx).id) {
+            return cx.notify();
+        }
+        let running = id.as_ref().and_then(|id| {
+            let at = self.background.iter().position(|b| b.read(cx).id == *id)?;
+            Some(self.background.remove(at))
+        });
+        let board = running.unwrap_or_else(|| {
+            let store = self.prefs.read(cx).store.clone();
+            let document = id.as_ref().and_then(|id| store.load(id));
+            let id = id
+                .filter(|_| document.is_some())
+                .unwrap_or_else(|| store.new_id());
+            cx.new(|cx| Board::new(id, document, self.prefs.clone(), cx))
+        });
+        let before = std::mem::replace(&mut self.board, board);
+        before.update(cx, |board, cx| {
+            board.flush();
+            board.deselect(cx);
+        });
+        if before.read(cx).busy() {
+            self.background.push(before);
+        }
+        self.show(window, cx);
+    }
+
+    /// Connects the window to the current board.
+    fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let board = self.board.clone();
+        self.canvas = cx.new(|cx| {
+            let (input, covered) = (self.input.clone(), self.covered.clone());
+            CanvasView::new(board.clone(), input, covered, window, cx)
+        });
+        self.board_events = cx.observe(&board, |_, _, cx| cx.notify());
+        let id = board.read(cx).id.clone();
+        self.prefs.update(cx, |prefs, cx| {
+            prefs.change(cx, |settings| settings.last = Some(id));
+        });
+        cx.notify();
+    }
+
+    /// Lets go of background canvases whose reply is complete.
+    fn retire(&mut self, cx: &mut Context<Self>) {
+        self.background.retain(|board| {
+            let busy = board.read(cx).busy();
+            if !busy {
+                board.update(cx, |board, _| board.flush());
+            }
+            busy
+        });
+        cx.notify();
+    }
+
+    /// A canvas is being deleted: close it if it is open.
+    pub fn forget(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.background.retain(|board| {
+            let keep = board.read(cx).id != id;
+            if !keep {
+                board.update(cx, |board, _| board.discard());
+            }
+            keep
+        });
+        if self.board.read(cx).id == id {
+            self.board.update(cx, |board, _| board.discard());
+            self.open(None, window, cx);
+        }
+    }
+
+    fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.is_open() {
+            self.close_menu(window, cx);
+        } else {
+            self.board.update(cx, Board::deselect);
+        }
+    }
+
+    /// Typing while the canvas has the focus goes to the input.
+    fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = &e.keystroke;
+        // Control and Alt together are AltGr, which types characters such as @.
+        let command = key.modifiers.control != key.modifiers.alt || key.modifiers.platform;
+        let canvas = self.canvas.focus_handle(cx);
+        if let Some(text) = &key.key_char
+            && !command
+            && canvas.contains_focused(window, cx)
+            && !text.chars().any(char::is_control)
+        {
+            window.focus(&self.input.focus_handle(cx), cx);
+            self.input.update(cx, |input, cx| input.insert(text, cx));
+            cx.stop_propagation();
+        }
+    }
+
+    fn delete_selected(&mut self, cx: &mut Context<Self>) {
+        self.board.update(cx, |board, cx| {
+            board.delete(&board.selected.clone(), cx);
+        });
+    }
+}
+
+/// A white edge that turns transparent in the direction of `angle`.
+fn fade(angle: f32, height: f32) -> Div {
+    let white = linear_color_stop(theme::surface(), 0.);
+    let clear = linear_color_stop(theme::surface().opacity(0.), 1.);
+    div()
+        .absolute()
+        .left_0()
+        .w_full()
+        .h(px(height))
+        .bg(linear_gradient(angle, white, clear))
+}
+
+fn placement(window: &Window) -> Placement {
+    let state = window.window_bounds();
+    let bounds = state.get_bounds();
+    Placement {
+        x: bounds.origin.x.into(),
+        y: bounds.origin.y.into(),
+        width: bounds.size.width.into(),
+        height: bounds.size.height.into(),
+        maximized: matches!(state, WindowBounds::Maximized(_)),
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.background.iter().any(|board| !board.read(cx).busy()) {
+            cx.defer_in(window, |shell, _, cx| shell.retire(cx));
+        }
+        let title = self.board.read(cx).canvas.title.clone();
+        let name = title.unwrap_or_else(|| "Neuer Canvas".into());
+        let window_title = format!("{name} – Agentix");
+        if window.window_title() != window_title {
+            window.set_window_title(&window_title);
+        }
+        let open = matches!(self.menu, Menu::Canvases(_));
+        let toggle = cx.listener(|shell, _: &ClickEvent, window, cx| {
+            shell.toggle_canvases(window, cx);
+        });
+        let canvas = AnyView::from(self.canvas.clone());
+        div()
+            .key_context("Shell")
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme::surface())
+            .text_color(theme::text())
+            .font_family(theme::FONT)
+            .on_action(cx.listener(Self::cancel))
+            .on_action(cx.listener(|shell, _: &NewCanvas, window, cx| {
+                shell.open(None, window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &ZoomIn, _, cx| {
+                shell.canvas.update(cx, |canvas, cx| canvas.zoom_step(true, cx));
+            }))
+            .on_action(cx.listener(|shell, _: &ZoomOut, _, cx| {
+                shell.canvas.update(cx, |canvas, cx| canvas.zoom_step(false, cx));
+            }))
+            .on_action(cx.listener(|shell, _: &ZoomReset, _, cx| {
+                shell.canvas.update(cx, CanvasView::zoom_reset);
+            }))
+            .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
+            .on_action(cx.listener(|_, _: &FocusPrevious, window, cx| window.focus_prev(cx)))
+            .on_action(cx.listener(|shell, _: &input::Undo, _, cx| {
+                shell.board.update(cx, Board::undo);
+            }))
+            .on_action(cx.listener(|shell, _: &input::Redo, _, cx| {
+                shell.board.update(cx, Board::redo);
+            }))
+            .on_action(cx.listener(|shell, _: &input::Backspace, _, cx| shell.delete_selected(cx)))
+            .on_action(cx.listener(|shell, _: &input::Delete, _, cx| shell.delete_selected(cx)))
+            .on_action(cx.listener(|shell, _: &input::Paste, window, cx| {
+                window.focus(&shell.input.focus_handle(cx), cx);
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    shell.input.update(cx, |input, cx| input.insert(&text, cx));
+                }
+            }))
+            .on_key_down(cx.listener(Self::key_down))
+            .child(titlebar::titlebar(name, open, toggle, window))
+            .child(
+                div()
+                    .relative()
+                    .h(window.viewport_size().height - px(TITLEBAR))
+                    .w_full()
+                    // Typing or an open menu must not redraw all blocks.
+                    .child(canvas.cached(StyleRefinement::default().size_full()))
+                    // Blocks fade out at the title bar and below the composer.
+                    .child(fade(180., 16.).top_0())
+                    .child(fade(0., 72.).bottom_0())
+                    .child(self.composer(window, cx))
+                    .children(self.menu_layer(window, cx)),
+            )
+    }
+}
+
+#[cfg(test)]
+#[path = "shell_tests.rs"]
+mod tests;

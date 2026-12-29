@@ -1,0 +1,180 @@
+use super::*;
+use crate::store::tests::Temp;
+use async_channel::Sender;
+use gpui::TestAppContext;
+use std::path::PathBuf;
+
+struct Setup {
+    board: Entity<Board>,
+    store: Arc<Store>,
+    // Last, so the folder goes after everything that uses it.
+    _temp: Temp,
+}
+
+fn setup(cx: &mut TestAppContext) -> Setup {
+    let temp = Temp::new();
+    let store = Arc::new(temp.store());
+    let prefs = cx.new(|_| Prefs::new(store.clone()));
+    let board = cx.new(|cx| Board::new("1".into(), None, prefs, cx));
+    Setup {
+        board,
+        store,
+        _temp: temp,
+    }
+}
+
+impl Setup {
+    /// Starts a reply that the test writes itself.
+    fn reply(&self, text: &str, cx: &mut TestAppContext) -> Sender<Event> {
+        let (sender, events) = async_channel::unbounded();
+        let message = Message {
+            text: text.into(),
+            selected: vec![],
+        };
+        self.board.update(cx, |board, cx| {
+            let cwd = PathBuf::from("C:/x");
+            board.listen(Source::test(events), Provider::Claude, cwd, message, cx);
+        });
+        sender
+    }
+
+    fn say(&self, sender: &Sender<Event>, event: Event, cx: &mut TestAppContext) {
+        sender.try_send(event).unwrap();
+        cx.run_until_parked();
+    }
+
+    fn bodies(&self, cx: &TestAppContext) -> Vec<String> {
+        self.board.read_with(cx, |board, _| {
+            let blocks = board.canvas.blocks.iter();
+            blocks.map(|b| b.body.trim().to_owned()).collect()
+        })
+    }
+}
+
+fn block(id: &str, body: &str) -> Event {
+    Event::Text(format!("<block id=\"{id}\" type=\"text\">\n{body}\n</block>\n"))
+}
+
+#[gpui::test]
+fn a_reply_becomes_one_undo_step(cx: &mut TestAppContext) {
+    let t = setup(cx);
+    let agent = t.reply("Los", cx);
+    t.say(&agent, Event::Session("s1".into()), cx);
+    t.say(&agent, block("a", "eins"), cx);
+    let before = t.board.read_with(cx, |b, _| b.slots["a"].view.entity_id());
+    t.say(&agent, block("b", "zwei"), cx);
+    t.say(&agent, block("a", "drei"), cx);
+    t.say(&agent, Event::Done, cx);
+    assert_eq!(t.bodies(cx), ["drei", "zwei"]);
+    t.board.read_with(cx, |board, _| {
+        assert!(!board.busy());
+        assert_eq!(board.slots["a"].view.entity_id(), before);
+        assert_eq!(board.sessions[&Provider::Claude].id, "s1");
+    });
+
+    t.board.update(cx, Board::undo);
+    assert!(t.bodies(cx).is_empty());
+    t.board.read_with(cx, |board, _| assert!(board.slots.is_empty()));
+    t.board.update(cx, Board::redo);
+    assert_eq!(t.bodies(cx), ["drei", "zwei"]);
+}
+
+#[gpui::test]
+fn stopping_keeps_what_was_written(cx: &mut TestAppContext) {
+    let t = setup(cx);
+    let agent = t.reply("Los", cx);
+    let open = "<block id=\"a\" type=\"text\">\nhalb fert";
+    t.say(&agent, Event::Text(open.into()), cx);
+    t.board.update(cx, Board::stop);
+    cx.run_until_parked();
+    assert_eq!(t.bodies(cx), ["halb fert"]);
+    t.board.read_with(cx, |board, _| {
+        assert!(!board.busy() && board.failure.is_none());
+        assert!(!board.canvas.blocks[0].streaming);
+    });
+}
+
+#[gpui::test]
+fn undo_without_a_written_word_only_stops(cx: &mut TestAppContext) {
+    let t = setup(cx);
+    let agent = t.reply("Los", cx);
+    t.say(&agent, block("a", "eins"), cx);
+    t.say(&agent, Event::Done, cx);
+    let _agent = t.reply("Weiter", cx);
+    t.board.update(cx, Board::undo);
+    assert_eq!(t.bodies(cx), ["eins"]);
+    t.board.update(cx, Board::undo);
+    assert!(t.bodies(cx).is_empty());
+}
+
+#[gpui::test]
+fn a_lost_agent_is_an_error_that_can_be_retried(cx: &mut TestAppContext) {
+    let t = setup(cx);
+    let agent = t.reply("Los", cx);
+    t.board.update(cx, |board, cx| board.send("Danach".into(), cx));
+    drop(agent);
+    cx.run_until_parked();
+    t.board.read_with(cx, |board, _| {
+        assert!(!board.busy());
+        let message = board.failure.as_ref().unwrap().message.as_ref();
+        assert_eq!(message.unwrap().text, "Los");
+        assert_eq!(board.queue.len(), 1);
+    });
+}
+
+#[gpui::test]
+fn deleting_and_moving_can_be_undone(cx: &mut TestAppContext) {
+    let t = setup(cx);
+    let agent = t.reply("Los", cx);
+    t.say(&agent, block("a", "eins"), cx);
+    t.say(&agent, Event::Done, cx);
+    t.board.update(cx, |board, cx| {
+        board.select("a", false, cx);
+        board.begin_edit();
+        for x in [1., 2.] {
+            board.pin("a", Pin { x, y: 0., w: None }, cx);
+        }
+        board.delete(&["a".into()], cx);
+        assert!(board.selected.is_empty() && board.canvas.blocks.is_empty());
+        board.undo(cx);
+        assert_eq!(board.canvas.blocks[0].pin.unwrap().x, 2.);
+        board.undo(cx);
+        assert!(board.canvas.blocks[0].pin.is_none());
+    });
+}
+
+#[gpui::test]
+fn changes_are_saved_after_a_moment_or_on_flush(cx: &mut TestAppContext) {
+    let t = setup(cx);
+    t.board.update(cx, |board, _| board.flush());
+    assert!(t.store.load("1").is_none(), "an unused canvas leaves no file");
+
+    let agent = t.reply("Los", cx);
+    t.say(&agent, block("a", "eins"), cx);
+    cx.executor().advance_clock(SAVE_DELAY * 2);
+    cx.run_until_parked();
+    assert_eq!(t.store.load("1").unwrap().canvas.blocks.len(), 1);
+
+    t.say(&agent, block("b", "zwei"), cx);
+    t.board.update(cx, |board, _| board.flush());
+    let saved = t.store.load("1").unwrap();
+    assert_eq!(saved.canvas.blocks.len(), 2);
+}
+
+#[gpui::test]
+fn the_view_follows_new_blocks_but_stays_at_the_first_edit(cx: &mut TestAppContext) {
+    let t = setup(cx);
+    let touched = |cx: &TestAppContext| t.board.read_with(cx, |b, _| b.touched.clone().unwrap());
+    let reply = t.reply("a", cx);
+    t.say(&reply, block("a", "1"), cx);
+    t.say(&reply, block("b", "1"), cx);
+    assert_eq!(touched(cx), "b");
+    t.say(&reply, Event::Done, cx);
+
+    let reply = t.reply("b", cx);
+    t.say(&reply, block("a", "2"), cx);
+    t.say(&reply, block("b", "2"), cx);
+    assert_eq!(touched(cx), "a");
+    t.say(&reply, block("c", "1"), cx);
+    assert_eq!(touched(cx), "c");
+}

@@ -1,0 +1,15 @@
+[package]
+name = "agentix-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-channel.workspace = true
+serde.workspace = true
+# Keeps the order in which the agent wrote sliders and series options.
+serde_json = { workspace = true, features = ["preserve_order"] }
+dirs.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_System_JobObjects"] }

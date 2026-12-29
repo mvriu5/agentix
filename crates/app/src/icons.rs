@@ -1,0 +1,47 @@
+//! Icons as inline SVG, 16 x 16 with a 1.5 line.
+
+use gpui::{AssetSource, SharedString};
+use std::borrow::Cow;
+
+macro_rules! icons {
+    ($($name:literal: $body:literal,)*) => {
+        fn find(path: &str) -> Option<&'static str> {
+            match path {
+                $($name => Some(concat!(
+                    r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">"#,
+                    $body,
+                    "</svg>"
+                )),)*
+                _ => None,
+            }
+        }
+    };
+}
+
+icons! {
+    "alert": r#"<circle cx="8" cy="8" r="6.25"/><path d="M8 5v3.5M8 11v.01"/>"#,
+    "check": r#"<path d="m3.5 8.5 3 3 6-7"/>"#,
+    "chevron": r#"<path d="m4.5 6.5 3.5 3.5 3.5-3.5"/>"#,
+    "clock": r#"<circle cx="8" cy="8" r="6.25"/><path d="M8 4.75V8l2.25 1.5"/>"#,
+    "close": r#"<path d="m4.25 4.25 7.5 7.5M11.75 4.25l-7.5 7.5"/>"#,
+    "folder": r#"<path d="M2 12V4.25C2 3.56 2.56 3 3.25 3h2.6c.4 0 .77.19 1 .5l.8 1h5.1c.69 0 1.25.56 1.25 1.25V12c0 .69-.56 1.25-1.25 1.25h-9.5C2.56 13.25 2 12.69 2 12Z"/>"#,
+    "grip": r#"<path stroke-width="2" d="M6 3.5v.01M10 3.5v.01M6 8v.01M10 8v.01M6 12.5v.01M10 12.5v.01"/>"#,
+    "pencil": r#"<path d="M10.5 3.25 12.75 5.5 5.5 12.75l-3 .75.75-3 7.25-7.25Z"/>"#,
+    "plus": r#"<path d="M8 3.25v9.5M3.25 8h9.5"/>"#,
+    "reset": r#"<path d="M3 6.5h6.25a3.25 3.25 0 0 1 0 6.5H6.5M5.75 3.5 3 6.5l2.75 3"/>"#,
+    "send": r#"<path d="M8 13V3.25M3.75 7.5 8 3.25l4.25 4.25"/>"#,
+    "stop": r#"<rect x="4.25" y="4.25" width="7.5" height="7.5" rx="1.25" fill="black"/>"#,
+    "trash": r#"<path d="M2.75 4.25h10.5M6 4.25V3c0-.4.35-.75.75-.75h2.5c.4 0 .75.35.75.75v1.25M4 4.25l.55 8.3c.04.67.6 1.2 1.27 1.2h4.36c.67 0 1.23-.53 1.27-1.2l.55-8.3M6.75 7v4M9.25 7v4"/>"#,
+}
+
+pub struct Icons;
+
+impl AssetSource for Icons {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        Ok(find(path).map(|svg| Cow::Borrowed(svg.as_bytes())))
+    }
+
+    fn list(&self, _: &str) -> gpui::Result<Vec<SharedString>> {
+        Ok(vec![])
+    }
+}

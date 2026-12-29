@@ -1,0 +1,22 @@
+[package]
+name = "agentix"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+agentix-core.workspace = true
+agentix-blocks.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+async-channel.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+dirs.workspace = true
+unicode-segmentation = "1"
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

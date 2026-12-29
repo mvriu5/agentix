@@ -1,0 +1,558 @@
+//! One open canvas: its blocks, the conversation that writes it, undo and saving.
+//! It works on without a view, so a reply can finish while another canvas is shown.
+
+use crate::{
+    history::History,
+    prefs::Prefs,
+    source::Source,
+    store::{self, Document, Session, Store},
+};
+use agentix_blocks::{BlockEvent, BlockView};
+use agentix_core::{
+    agent::{Event, Provider, Request},
+    model::{Block, Canvas, Pin},
+    protocol::{Op, Parser},
+};
+use gpui::{AppContext, Context, Entity, EventEmitter, Subscription, Task};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+const SAVE_DELAY: Duration = Duration::from_millis(500);
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Message {
+    pub text: String,
+    /// Blocks the message is about.
+    pub selected: Vec<String>,
+}
+
+pub struct Failure {
+    pub text: String,
+    /// The message to send again. Without one there is nothing to repeat.
+    pub message: Option<Message>,
+}
+
+/// The view of a block. It outlives changes to the block, so charts can animate.
+pub struct Slot {
+    pub view: Entity<BlockView>,
+    /// Goes up whenever the height may have changed.
+    pub revision: u64,
+    /// When the block appeared, for the fade.
+    pub born: Option<Instant>,
+    _events: Subscription,
+}
+
+struct Reply {
+    /// Ids of the blocks that existed when it began.
+    before: Vec<String>,
+    parser: Parser,
+    provider: Provider,
+    message: Message,
+    _source: Source,
+    _task: Task<()>,
+}
+
+pub enum BoardEvent {
+    /// A message went out: follow what the agent writes.
+    Sent,
+}
+
+pub struct Board {
+    pub id: String,
+    pub canvas: Canvas,
+    pub slots: HashMap<String, Slot>,
+    pub selected: Vec<String>,
+    pub queue: VecDeque<Message>,
+    pub activity: Option<String>,
+    pub failure: Option<Failure>,
+    /// The block to keep in view: the newest one of this reply or, as long as
+    /// the agent only edits, the first one it changed.
+    pub touched: Option<String>,
+    sessions: HashMap<Provider, Session>,
+    history: History,
+    reply: Option<Reply>,
+    turn: usize,
+    prefs: Entity<Prefs>,
+    store: Arc<Store>,
+    scale: f32,
+    stored: bool,
+    /// Something is not on disk yet, even if a write is under way.
+    unsaved: bool,
+    saving: Option<Task<()>>,
+}
+
+impl EventEmitter<BoardEvent> for Board {}
+
+impl Board {
+    pub fn new(
+        id: String,
+        document: Option<Document>,
+        prefs: Entity<Prefs>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let stored = document.is_some();
+        let document = document.unwrap_or_default();
+        let mut board = Self {
+            id,
+            canvas: document.canvas,
+            slots: HashMap::new(),
+            selected: vec![],
+            queue: VecDeque::new(),
+            activity: None,
+            failure: None,
+            touched: None,
+            sessions: document.sessions,
+            history: History::default(),
+            reply: None,
+            turn: 0,
+            store: prefs.read(cx).store.clone(),
+            prefs,
+            scale: 1.,
+            stored,
+            unsaved: false,
+            saving: None,
+        };
+        board.sync_all(false, cx);
+        board
+    }
+
+    pub fn busy(&self) -> bool {
+        self.reply.is_some()
+    }
+
+    pub fn block(&self, id: &str) -> Option<&Block> {
+        self.canvas.blocks.iter().find(|block| block.id == id)
+    }
+
+    fn block_mut(&mut self, id: &str) -> Option<&mut Block> {
+        self.canvas.blocks.iter_mut().find(|block| block.id == id)
+    }
+
+    // Views
+
+    pub fn set_scale(&mut self, scale: f32, cx: &mut Context<Self>) {
+        if self.scale != scale {
+            self.scale = scale;
+            for slot in self.slots.values() {
+                slot.view.update(cx, |view, cx| view.set_scale(scale, cx));
+            }
+            cx.notify();
+        }
+    }
+
+    fn sync(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(block) = self.canvas.blocks.iter().find(|block| block.id == id) else {
+            return;
+        };
+        if let Some(slot) = self.slots.get_mut(id) {
+            slot.view.update(cx, |view, cx| view.set_block(block, cx));
+            slot.revision += 1;
+            return;
+        }
+        let base = self.prefs.read(cx).cwd();
+        let scale = self.scale;
+        let view = cx.new(|cx| {
+            let mut view = BlockView::new(block, base, cx);
+            view.set_scale(scale, cx);
+            view
+        });
+        let id = id.to_owned();
+        let key = id.clone();
+        let events = cx.subscribe(&view, move |board, _, event, cx| {
+            if let BlockEvent::Edited(body) = event
+                && let Some(block) = board.block_mut(&id)
+            {
+                block.body = body.clone();
+                board.save_soon(cx);
+            }
+            if let Some(slot) = board.slots.get_mut(&id) {
+                slot.revision += 1;
+            }
+            cx.notify();
+        });
+        self.slots.insert(
+            key,
+            Slot {
+                view,
+                revision: 0,
+                born: Some(Instant::now()),
+                _events: events,
+            },
+        );
+    }
+
+    /// Forgets views and selections of blocks that are gone.
+    fn prune(&mut self) {
+        let ids: HashSet<_> = self.canvas.blocks.iter().map(|b| b.id.as_str()).collect();
+        self.slots.retain(|id, _| ids.contains(id.as_str()));
+        self.selected.retain(|id| ids.contains(id.as_str()));
+    }
+
+    fn sync_all(&mut self, fade: bool, cx: &mut Context<Self>) {
+        self.prune();
+        let ids: Vec<_> = self.canvas.blocks.iter().map(|b| b.id.clone()).collect();
+        for id in ids {
+            self.sync(&id, cx);
+        }
+        if !fade {
+            for slot in self.slots.values_mut() {
+                slot.born = None;
+            }
+        }
+        cx.notify();
+    }
+
+    // Conversation
+
+    pub fn send(&mut self, text: String, cx: &mut Context<Self>) {
+        let message = Message {
+            text,
+            selected: std::mem::take(&mut self.selected),
+        };
+        if self.busy() {
+            self.queue.push_back(message);
+            cx.notify();
+        } else {
+            self.start(message, cx);
+        }
+    }
+
+    pub fn retry(&mut self, cx: &mut Context<Self>) {
+        if let Some(message) = self.failure.take().and_then(|failure| failure.message) {
+            self.start(message, cx);
+        }
+    }
+
+    fn start(&mut self, message: Message, cx: &mut Context<Self>) {
+        let prefs = self.prefs.read(cx);
+        let provider = prefs.settings.provider;
+        let cwd = prefs.cwd();
+        let selected: Vec<_> = message
+            .selected
+            .iter()
+            .filter(|id| self.block(id).is_some())
+            .cloned()
+            .collect();
+        let session = self.sessions.get(&provider);
+        let request = Request {
+            provider,
+            model: prefs.model().cloned(),
+            system: agentix_core::GUIDE.to_owned(),
+            prompt: format!("{}\n\n{}", self.canvas.describe(&selected), message.text),
+            session: session.filter(|s| s.fits(&cwd)).map(|s| s.id.clone()),
+            cwd: cwd.clone(),
+        };
+        let source = Source::start(request, self.turn, cx);
+        self.listen(source, provider, cwd, message, cx);
+    }
+
+    fn listen(
+        &mut self,
+        source: Source,
+        provider: Provider,
+        cwd: std::path::PathBuf,
+        message: Message,
+        cx: &mut Context<Self>,
+    ) {
+        self.turn += 1;
+        let turn = self.turn;
+        let events = source.events.clone();
+        let task = cx.spawn(async move |this, cx| {
+            while let Ok(first) = events.recv().await {
+                // One update for everything that has arrived.
+                let mut batch = vec![first];
+                while let Ok(event) = events.try_recv() {
+                    batch.push(event);
+                }
+                let more = this.update(cx, |board, cx| {
+                    for event in batch {
+                        if board.turn != turn || !board.busy() {
+                            return false;
+                        }
+                        board.receive(event, &cwd, cx);
+                    }
+                    true
+                });
+                if !matches!(more, Ok(true)) {
+                    return;
+                }
+            }
+            let _ = this.update(cx, |board, cx| {
+                if board.turn == turn && board.busy() {
+                    let text = "Der Agent wurde unerwartet beendet.".to_owned();
+                    board.receive(Event::Failed(text), &cwd, cx);
+                }
+            });
+        });
+        self.history.record(self.canvas.clone());
+        self.failure = None;
+        self.touched = None;
+        self.activity = Some("Denkt nach".into());
+        self.reply = Some(Reply {
+            parser: Parser::default(),
+            provider,
+            message,
+            before: self.canvas.blocks.iter().map(|b| b.id.clone()).collect(),
+            _source: source,
+            _task: task,
+        });
+        cx.emit(BoardEvent::Sent);
+        cx.notify();
+    }
+
+    fn receive(&mut self, event: Event, cwd: &std::path::Path, cx: &mut Context<Self>) {
+        let Some(reply) = &mut self.reply else {
+            return;
+        };
+        match event {
+            Event::Session(id) => {
+                let session = Session::new(id, cwd.to_owned());
+                self.sessions.insert(reply.provider, session);
+                self.save_soon(cx);
+            }
+            Event::Text(text) => {
+                let ops = reply.parser.feed(&text);
+                self.apply(ops, cx);
+            }
+            Event::Activity(text) => self.activity = Some(text),
+            Event::Done => self.finish(cx),
+            Event::Failed(text) => {
+                let message = Some(reply.message.clone());
+                self.end_reply(cx);
+                self.failure = Some(Failure { text, message });
+            }
+        }
+        cx.notify();
+    }
+
+    fn apply(&mut self, ops: Vec<Op>, cx: &mut Context<Self>) {
+        if ops.is_empty() {
+            return;
+        }
+        let mut touched: Vec<String> = vec![];
+        for op in ops {
+            if let Some(id) = self.canvas.apply(op)
+                && touched.last() != Some(&id)
+            {
+                touched.push(id);
+            }
+        }
+        self.prune();
+        for id in &touched {
+            self.sync(id, cx);
+        }
+        touched.retain(|id| self.block(id).is_some());
+        let is_new = |id: &String| self.reply.as_ref().is_some_and(|r| !r.before.contains(id));
+        if let Some(id) = touched.iter().rfind(|id| is_new(id)) {
+            self.touched = Some(id.clone());
+        } else if self.touched.is_none() {
+            self.touched = touched.into_iter().next();
+        }
+        self.save_soon(cx);
+        cx.notify();
+    }
+
+    /// Closes the reply and keeps what was written. Says whether it changed anything.
+    fn end_reply(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(mut reply) = self.reply.take() else {
+            return true;
+        };
+        let ops = reply.parser.finish();
+        self.apply(ops, cx);
+        self.activity = None;
+        self.save_soon(cx);
+        !self.history.settle(&self.canvas)
+    }
+
+    fn finish(&mut self, cx: &mut Context<Self>) {
+        self.end_reply(cx);
+        if let Some(next) = self.queue.pop_front() {
+            self.start(next, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.busy() {
+            self.finish(cx);
+        }
+    }
+
+    // Changes by the user
+
+    /// Runs `change` as one undo step. While the agent writes, it belongs to the reply.
+    fn edit(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Self)) {
+        self.begin_edit();
+        change(self);
+        self.prune();
+        self.save_soon(cx);
+        cx.notify();
+    }
+
+    pub fn begin_edit(&mut self) {
+        if !self.busy() {
+            self.history.record(self.canvas.clone());
+        }
+    }
+
+    pub fn delete(&mut self, ids: &[String], cx: &mut Context<Self>) {
+        if !ids.is_empty() {
+            self.edit(cx, |board| {
+                board.canvas.blocks.retain(|b| !ids.contains(&b.id));
+            });
+        }
+    }
+
+    pub fn unpin(&mut self, ids: &[String], cx: &mut Context<Self>) {
+        self.edit(cx, |board| {
+            for block in &mut board.canvas.blocks {
+                if ids.contains(&block.id) {
+                    block.pin = None;
+                }
+            }
+        });
+    }
+
+    /// Part of a drag, so `begin_edit` has to come first.
+    pub fn pin(&mut self, id: &str, pin: Pin, cx: &mut Context<Self>) {
+        if let Some(block) = self.block_mut(id) {
+            block.pin = Some(pin);
+            self.save_soon(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn rename(&mut self, title: &str, cx: &mut Context<Self>) {
+        let title = Some(title.trim().to_owned()).filter(|t| !t.is_empty());
+        if title != self.canvas.title {
+            self.edit(cx, |board| board.canvas.title = title);
+        }
+    }
+
+    pub fn undo(&mut self, cx: &mut Context<Self>) {
+        self.travel(cx, History::undo);
+    }
+
+    pub fn redo(&mut self, cx: &mut Context<Self>) {
+        self.travel(cx, History::redo);
+    }
+
+    fn travel(
+        &mut self,
+        cx: &mut Context<Self>,
+        step: impl FnOnce(&mut History, &Canvas) -> Option<Canvas>,
+    ) {
+        // Undo takes back the reply as a whole, so it must not go on.
+        self.queue.clear();
+        if self.end_reply(cx)
+            && let Some(canvas) = step(&mut self.history, &self.canvas)
+        {
+            self.canvas = canvas;
+            self.touched = None;
+            self.sync_all(true, cx);
+            self.save_soon(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn select(&mut self, id: &str, add: bool, cx: &mut Context<Self>) {
+        let was = self.selected.iter().any(|s| s == id);
+        if !add {
+            self.selected.clear();
+        }
+        if was && add {
+            self.selected.retain(|s| s != id);
+        } else {
+            self.selected.push(id.to_owned());
+        }
+        cx.notify();
+    }
+
+    pub fn deselect(&mut self, cx: &mut Context<Self>) {
+        if !self.selected.is_empty() {
+            self.selected.clear();
+            cx.notify();
+        }
+    }
+
+    // Saving
+
+    fn document(&self) -> Document {
+        Document {
+            modified: store::now(),
+            sessions: self.sessions.clone(),
+            canvas: self.canvas.clone(),
+        }
+    }
+
+    /// A canvas nobody has used leaves no file.
+    fn worth_saving(&self) -> bool {
+        self.stored || !self.canvas.blocks.is_empty() || self.canvas.title.is_some()
+    }
+
+    /// Saves in a moment. More changes until then do not push it back.
+    fn save_soon(&mut self, cx: &mut Context<Self>) {
+        if !self.worth_saving() {
+            return;
+        }
+        self.unsaved = true;
+        if self.saving.is_some() {
+            return;
+        }
+        let timer = cx.background_executor().timer(SAVE_DELAY);
+        self.saving = Some(cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, Self::save);
+        }));
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        self.saving = None;
+        self.stored = true;
+        let (store, id) = (self.store.clone(), self.id.clone());
+        let (version, document) = (store.version(), self.document());
+        let write = cx.background_spawn(async move { store.save(&id, version, &document) });
+        cx.spawn(async move |this, cx| {
+            let result = write.await;
+            let _ = this.update(cx, |board, cx| match result {
+                Ok(()) => board.unsaved = board.saving.is_some(),
+                Err(error) => {
+                    board.failure = Some(Failure {
+                        text: format!("Speichern fehlgeschlagen: {error}"),
+                        message: None,
+                    });
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Writes what is not safely on disk yet before returning.
+    pub fn flush(&mut self) {
+        if self.unsaved {
+            self.saving = None;
+            self.stored = true;
+            let version = self.store.version();
+            match self.store.save(&self.id, version, &self.document()) {
+                Ok(()) => self.unsaved = false,
+                Err(error) => eprintln!("Canvas nicht gespeichert: {error}"),
+            }
+        }
+    }
+
+    /// Keeps a deleted canvas from being written again.
+    pub fn discard(&mut self) {
+        self.queue.clear();
+        self.reply = None;
+        self.saving = None;
+        self.unsaved = false;
+    }
+}
+
+#[cfg(test)]
+#[path = "board_tests.rs"]
+mod tests;
