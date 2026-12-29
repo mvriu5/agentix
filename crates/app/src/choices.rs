@@ -11,8 +11,23 @@ fn members(option: &Value) -> impl Iterator<Item = &str> {
         .filter_map(Value::as_str)
 }
 
+fn parse_visibility(body: &str) -> Option<bool> {
+    serde_json::from_str::<Value>(agentix_blocks::unfenced(body)).ok()?["visible"].as_bool()
+}
+
 pub fn hidden(canvas: &Canvas) -> HashSet<String> {
     let mut hidden = HashSet::new();
+    hidden.extend(
+        canvas
+            .blocks
+            .iter()
+            .filter(|b| {
+                b.kind.is_json()
+                    && b.body.contains("\"visible\"")
+                    && parse_visibility(&b.body) == Some(false)
+            })
+            .map(|b| b.id.clone()),
+    );
     for block in canvas
         .blocks
         .iter()

@@ -69,9 +69,9 @@ struct Tip {
     at: Xy,
 }
 
-pub fn paint(scene: &Scene, w: f32, h: f32, mouse: Option<Xy>, pen: &mut Pen) {
+pub fn paint(scene: &Scene, w: f32, h: f32, mouse: Option<Xy>, pen: &mut Pen) -> Option<String> {
     if w < 40. * pen.s || h < 40. * pen.s {
-        return;
+        return None;
     }
     let tip = if scene.chart.kind.round() {
         pie(scene, w.min(h), mouse, pen)
@@ -82,7 +82,9 @@ pub fn paint(scene: &Scene, w: f32, h: f32, mouse: Option<Xy>, pen: &mut Pen) {
     };
     if let Some(tip) = tip {
         tooltip(&tip, w, h, pen);
+        return Some(tip.title);
     }
+    None
 }
 
 /// Where values are on screen.

@@ -13,6 +13,7 @@ use gpui::{
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 pub struct Drawer {
+    work: Option<Rc<crate::workbench::Session>>,
     url: String,
     embed: bool,
     expanded: bool,
@@ -65,7 +66,12 @@ mod native {
         }
     }
 
-    pub(super) fn surface(host: Rc<RefCell<Host>>, url: String, embed: bool) -> AnyElement {
+    pub(super) fn surface(
+        host: Rc<RefCell<Host>>,
+        url: String,
+        embed: bool,
+        work: Option<Rc<crate::workbench::Session>>,
+    ) -> AnyElement {
         canvas(
             move |bounds, window, cx| {
                 if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
@@ -94,6 +100,7 @@ mod native {
                         return;
                     }
                     let (tx, rx) = async_channel::bounded(1);
+                    let local = work.is_some();
                     let frame = embed.then(|| frame_page(&url));
                     let result = parent.ok().and_then(|raw| {
                         // SAFETY: the live native handle was obtained above on this UI thread
@@ -102,7 +109,13 @@ mod native {
                         let mut context = WebContext::new(
                             dirs::data_local_dir().map(|p| p.join("Agentix/Preview")),
                         );
-                        WebViewBuilder::new_with_web_context(&mut context)
+                        let builder = WebViewBuilder::new_with_web_context(&mut context);
+                        let builder = if let Some(work) = &work {
+                            work.configure(builder)
+                        } else {
+                            builder
+                        };
+                        builder
                             .with_bounds(rect(bounds))
                             .with_focused(false)
                             .with_visible(false)
@@ -112,7 +125,9 @@ mod native {
                             .with_download_started_handler(|_, _| false)
                             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
                             .with_navigation_handler(move |s| {
-                                if let Some(page) = &frame {
+                                if local {
+                                    s == crate::workbench::URL || s == "work://localhost/"
+                                } else if let Some(page) = &frame {
                                     s == *page || s == "about:blank"
                                 } else {
                                     preview_url(&s, false).is_some()
@@ -140,6 +155,7 @@ mod native {
                         });
                         state.failed = state.view.is_none();
                     }
+                    drop(work);
                     let _ = handle.update(cx, |_, window, _| window.refresh());
                     while rx.recv().await.is_ok() {
                         if weak.upgrade().is_none()
@@ -161,9 +177,55 @@ mod native {
 }
 
 impl Drawer {
+    pub fn owns(&self, session: &Rc<crate::workbench::Session>) -> bool {
+        self.work.as_ref().is_some_and(|w| Rc::ptr_eq(w, session))
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    fn sync_tool(&self, board: &Board) {
+        let Some(session) = &self.work else { return };
+        let Some(slot) = board.slots.get(&session.id) else {
+            return;
+        };
+        if session.revision.get() == slot.revision {
+            return;
+        }
+        if let Some(view) = &self.host.borrow().view
+            && let Some(block) = agentix_core::bindings::resolve(&board.canvas)
+                .into_iter()
+                .find(|b| b.id == session.id && !b.streaming)
+            && let Ok(spec) =
+                serde_json::from_str::<serde_json::Value>(agentix_blocks::unfenced(&block.body))
+        {
+            session.revision.set(slot.revision);
+            let _ = view.evaluate_script(&format!(
+                "window.syncTool?.(JSON.parse({}))",
+                serde_json::json!(spec.to_string())
+            ));
+        }
+    }
+    #[cfg(windows)]
+    pub fn audio_result(&self, result: Result<String, &str>) {
+        if let Some(view) = &self.host.borrow().view {
+            let js = match result {
+                Ok(text) => format!("window.audioNext?.({})", serde_json::json!(text)),
+                Err(e) => format!("window.audioFailed?.({})", serde_json::json!(e)),
+            };
+            let _ = view.evaluate_script(&js);
+        }
+    }
+    pub fn tool(title: String, work: Rc<crate::workbench::Session>) -> Self {
+        Self {
+            url: title,
+            work: Some(work),
+            expanded: true,
+            embed: false,
+            host: Default::default(),
+        }
+    }
     fn new(url: String, embed: bool) -> Self {
         Self {
             url,
+            work: None,
             embed,
             expanded: false,
             host: Default::default(),
@@ -196,6 +258,24 @@ impl Drawer {
 impl Shell {
     pub fn watch_links(board: &Entity<Board>, cx: &mut Context<Self>) -> Subscription {
         cx.subscribe(board, |s, _, event, cx| {
+            match event {
+                BoardEvent::OpenTool(id) => {
+                    s.open_tool(id.clone(), cx);
+                    return;
+                }
+                BoardEvent::Draft(text) => {
+                    if text.starts_with("/note ") && !s.input.read(cx).text().is_empty() {
+                        s.notice = Some("Bitte zuerst den aktuellen Entwurf abschließen.".into());
+                        cx.notify();
+                        return;
+                    }
+                    s.focus_draft = true;
+                    s.input.update(cx, |field, cx| field.insert(text, cx));
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
             if let BoardEvent::Choice(ids) = event
                 && s.canvas.read(cx).slide.is_some()
             {
@@ -240,6 +320,8 @@ impl Shell {
     }
     pub fn preview_layer(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let d = self.browser.as_ref()?;
+        #[cfg(any(windows, target_os = "macos"))]
+        d.sync_tool(self.board.read(cx));
         let width = f32::from(window.viewport_size().width);
         let w = if d.expanded {
             width - 16.
@@ -254,55 +336,68 @@ impl Shell {
             .p(px(10.))
             .border_b_1()
             .border_color(theme::border());
-        for (i, (icon, tip)) in [
-            ("back", "Zurück"),
-            ("forward", "Weiter"),
-            ("reset", "Neu laden"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if d.embed && i < 2 {
-                continue;
-            }
-            bar = bar.child(ui::icon_button(("web", i), icon, tip).on_click(cx.listener(
-                move |s, _, _, _| {
-                    if let Some(d) = &s.browser {
-                        d.navigate(i);
-                    }
-                },
-            )));
-        }
-        bar = bar
-            .child(
-                ui::button("address")
+        if d.work.is_some() {
+            bar = bar.child(
+                div()
                     .flex_1()
                     .min_w_0()
-                    .bg(theme::subtle())
-                    .rounded(px(7.))
-                    .h(px(30.))
+                    .truncate()
                     .px_2()
-                    .text_size(px(12.))
-                    .text_color(theme::muted())
-                    .gap_2()
-                    .child(div().truncate().flex_1().min_w_0().child(address))
-                    .child(ui::icon("copy", 13., theme::muted()))
-                    .tooltip(ui::tooltip("Adresse kopieren"))
-                    .on_click(cx.listener(|s, _, _, cx| {
+                    .text_size(px(14.))
+                    .child(d.url.clone()),
+            );
+        } else {
+            for (i, (icon, tip)) in [
+                ("back", "Zurück"),
+                ("forward", "Weiter"),
+                ("reset", "Neu laden"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if d.embed && i < 2 {
+                    continue;
+                }
+                bar = bar.child(ui::icon_button(("web", i), icon, tip).on_click(cx.listener(
+                    move |s, _, _, _| {
                         if let Some(d) = &s.browser {
-                            cx.write_to_clipboard(ClipboardItem::new_string(d.address()));
-                        }
-                    })),
-            )
-            .child(
-                ui::icon_button("external", "external", "Im Browser öffnen").on_click(cx.listener(
-                    |s, _, _, cx| {
-                        if let Some(d) = &s.browser {
-                            cx.open_url(&d.address());
+                            d.navigate(i);
                         }
                     },
-                )),
-            )
+                )));
+            }
+            bar = bar
+                .child(
+                    ui::button("address")
+                        .flex_1()
+                        .min_w_0()
+                        .bg(theme::subtle())
+                        .rounded(px(7.))
+                        .h(px(30.))
+                        .px_2()
+                        .text_size(px(12.))
+                        .text_color(theme::muted())
+                        .gap_2()
+                        .child(div().truncate().flex_1().min_w_0().child(address))
+                        .child(ui::icon("copy", 13., theme::muted()))
+                        .tooltip(ui::tooltip("Adresse kopieren"))
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            if let Some(d) = &s.browser {
+                                cx.write_to_clipboard(ClipboardItem::new_string(d.address()));
+                            }
+                        })),
+                )
+                .child(
+                    ui::icon_button("external", "external", "Im Browser öffnen").on_click(
+                        cx.listener(|s, _, _, cx| {
+                            if let Some(d) = &s.browser {
+                                cx.open_url(&d.address());
+                            }
+                        }),
+                    ),
+                );
+        }
+        bar = bar
             .child(
                 ui::icon_button("expand", "expand", "Größe wechseln").on_click(cx.listener(
                     |s, _, _, cx| {
@@ -332,7 +427,16 @@ impl Shell {
             content = content.child("Vorschau wird geladen …");
             #[cfg(any(windows, target_os = "macos"))]
             {
-                content = content.child(native::surface(d.host.clone(), d.url.clone(), d.embed));
+                content = content.child(native::surface(
+                    d.host.clone(),
+                    if d.work.is_some() {
+                        crate::workbench::URL.to_string()
+                    } else {
+                        d.url.clone()
+                    },
+                    d.embed,
+                    d.work.clone(),
+                ));
             }
         }
         let panel = div()
@@ -417,21 +521,48 @@ fn native_preview_mounts_iframe() {
         Arc,
         atomic::{AtomicBool, Ordering},
     };
-    struct Sample(Rc<RefCell<Host>>);
+    struct Sample(
+        Rc<RefCell<Host>>,
+        Rc<RefCell<Host>>,
+        Rc<crate::workbench::Session>,
+    );
     impl Render for Sample {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div()
                 .relative()
                 .w(px(750.))
                 .h(px(550.))
-                .child(native::surface(self.0.clone(), "about:blank".into(), true))
+                .child(native::surface(
+                    self.0.clone(),
+                    "about:blank".into(),
+                    true,
+                    None,
+                ))
+                .child(native::surface(
+                    self.1.clone(),
+                    crate::workbench::URL.into(),
+                    false,
+                    Some(self.2.clone()),
+                ))
         }
     }
     let ready = Arc::new(AtomicBool::new(false));
     let done = ready.clone();
     gpui_platform::application().run(move |cx| {
         let host = Rc::new(RefCell::new(Host::default()));
-        let sample = Sample(host.clone());
+        let tools = Rc::new(RefCell::new(Host::default()));
+        let (tx, rx) = async_channel::bounded(64);
+        let session = Rc::new(crate::workbench::Session {
+            id: "test".into(),
+            revision: Default::default(),
+            tx,
+            files: vec![],
+            data: serde_json::json!({
+                "tool":"app","state":{"x":1},
+                "ui":{"type":"button","label":"Test","action":{"type":"set","key":"x","value":2}}
+            }).to_string(),
+        });
+        let sample = Sample(host.clone(), tools.clone(), session);
         let bounds = Bounds::centered(None, gpui::size(px(800.), px(600.)), cx);
         let options = WindowOptions {
             show: false,
@@ -449,11 +580,23 @@ fn native_preview_mounts_iframe() {
                 .unwrap();
             let check =
                 "document.querySelector('iframe')?.getAttribute('sandbox') === 'allow-scripts'";
+            let mut ok = false;
             for _ in 0..100 {
                 cx.background_executor()
                     .timer(Duration::from_millis(100))
                     .await;
-                if done.load(Ordering::Acquire) || host.borrow().failed {
+                if !ok && let Some(view) = &tools.borrow().view {
+                    let _ = view.evaluate_script(include_str!("../workbench/test.js"));
+                    while let Ok(s) = rx.try_recv() {
+                        if s.contains("failure") {
+                            eprintln!("{s}");
+                        }
+                        if s.contains("passed") {
+                            ok = true;
+                        }
+                    }
+                }
+                if (done.load(Ordering::Acquire) && ok) || host.borrow().failed {
                     break;
                 }
                 if let Some(view) = &host.borrow().view {
@@ -464,6 +607,9 @@ fn native_preview_mounts_iframe() {
                         }
                     });
                 }
+            }
+            if !ok {
+                done.store(false, Ordering::Release);
             }
             cx.update(|cx| cx.quit());
         })

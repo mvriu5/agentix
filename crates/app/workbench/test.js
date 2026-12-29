@@ -1,0 +1,103 @@
+// Injected only by the ignored Windows integration test.
+if (document.querySelector("#root button") && !window.testing) {
+    window.testing = true
+    ;(async () => {
+        const check = (flag, label) => {
+            if (!flag) throw Error(label)
+        }
+        document.querySelector("#root button").click()
+        check(state.x === 2, "app event")
+        function reset(spec = {}) {
+            root.replaceChildren()
+            d = spec
+            state = d.state = {}
+        }
+        reset({ text: "**Title**" })
+        documentEditor()
+        check(root.querySelector("strong")?.textContent === "Title", "Markdown")
+        reset({ text: '{"price":4}' })
+        jsonTree()
+        check(root.textContent.includes("price"), "JSON")
+        reset({ items: [{ question: "One", options: ["Yes", "No"], correct: 0 }] })
+        quiz()
+        root.querySelector("button").click()
+        check(state.results[0], "Quiz")
+        reset()
+        theme()
+        check(root.textContent.includes("Kontrast"), "Contrast")
+        reset()
+        math()
+        check(root.textContent.includes("f(0) = 0"), "Formula")
+        reset()
+        graphEditor()
+        root.querySelector("button").click()
+        check(d.nodes.length === 1, "Node")
+        reset()
+        graphEditor(true)
+        root.querySelector("button").click()
+        check(d.items.length === 1, "Room")
+        reset({
+            rows: [
+                { City: "ABC", Cost: 7 },
+                { City: "XYZ", Cost: 6 },
+            ],
+        })
+        await dataExplorer()
+        check(state.sum === 13, "Data")
+        check(csv('name,cost\n"A,B",7', ",")[1][0] === "A,B", "CSV")
+        reset({ html: "<h1>Preview</h1><script>window.bad=1</script>" })
+        design()
+        await new Promise((resolve) => setTimeout(resolve, 200))
+        const frame = root.querySelector("iframe").contentDocument
+        check(frame.querySelector("h1") && !frame.querySelector("script"), "Design")
+        reset({ tool: "audio", transcript: "0:10 Test" })
+        await media()
+        check(root.textContent.includes("0:10 Test"), "Media")
+        const canvas = document.createElement("canvas")
+        canvas.width = canvas.height = 10
+        const png = await (await new Promise((r) => canvas.toBlob(r))).arrayBuffer()
+        bytes = async () => png
+        reset({ files: [{}] })
+        await gallery()
+        await root.querySelector("img").decode()
+        reset()
+        bytes = async () =>
+            new TextEncoder().encode(
+                "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Count 1 /Kids [3 0 R] >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >> endobj\ntrailer << /Size 4 /Root 1 0 R >>\n%%EOF"
+            ).buffer
+        await pdf()
+        check(d.summary.includes("S. 1"), "PDF")
+        const sheet = Uint8Array.from(
+            atob(
+                "UEsDBBQAAAAIAGmlnV1Vd9KZMwAAAEoAAAAYAAAAeGwvd29ya3NoZWV0cy9zaGVldDEueG1ssynPL8ouzkhNLbGzAVMuiSWJdjZF+eV2Nsl2NmV2hkbGNvpldjb6QJ4+WFgfSZ0+QjsAUEsBAhQAFAAAAAgAaaWdXVV30pkzAAAASgAAABgAAAAAAAAAAAAAAAAAAAAAAHhsL3dvcmtzaGVldHMvc2hlZXQxLnhtbFBLBQYAAAAAAQABAEYAAABpAAAAAAA="
+            ),
+            (c) => c.charCodeAt(0)
+        )
+        check(workbook(sheet)[0][0][0] === "123", "XLSX")
+        reset({ ext: "obj" })
+        bytes = async () => new TextEncoder().encode("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").buffer
+        await model()
+        check(root.querySelector("canvas") && root.textContent.includes("Drahtmodell"), "OBJ")
+        const mesh = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0])
+        const spec = JSON.stringify({
+            asset: { version: "2.0" },
+            scenes: [{ nodes: [0] }],
+            nodes: [{ mesh: 0 }],
+            meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+            buffers: [{ byteLength: 36 }],
+            bufferViews: [{ buffer: 0, byteLength: 36 }],
+            accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: "VEC3", min: [0, 0, 0], max: [1, 1, 0] }],
+        })
+        const length = Math.ceil(spec.length / 4) * 4
+        const glb = new ArrayBuffer(28 + length + 36)
+        new Uint32Array(glb).set([0x46546c67, 2, glb.byteLength, length, 0x4e4f534a])
+        new Uint8Array(glb, 20).set(new TextEncoder().encode(spec.padEnd(length)))
+        new Uint32Array(glb, 20 + length).set([36, 0x004e4942])
+        new Float32Array(glb, 28 + length).set(mesh)
+        reset({ ext: "glb" })
+        bytes = async () => glb
+        await model()
+        check(root.querySelector("canvas") && root.textContent.includes("Drahtmodell"), "GLB")
+        send({ passed: true })
+    })().catch((err) => send({ failure: String(err) + " " + err.stack }))
+}

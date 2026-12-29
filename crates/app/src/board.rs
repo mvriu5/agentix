@@ -57,7 +57,10 @@ struct Reply {
     _task: Task<()>,
 }
 
+mod interactions;
 pub enum BoardEvent {
+    OpenTool(String),
+    Draft(String),
     Choice(Vec<String>),
     Preview {
         url: String,
@@ -193,6 +196,20 @@ impl Board {
                 });
                 return;
             }
+            if let BlockEvent::Reference(part) = event {
+                board.selected = vec![id.clone()];
+                cx.emit(BoardEvent::Draft(format!("[{id} · {part}] ")));
+                cx.notify();
+                return;
+            }
+            if matches!(event, BlockEvent::OpenTool) {
+                cx.emit(BoardEvent::OpenTool(id.clone()));
+                return;
+            }
+            if let BlockEvent::Action(action) = event {
+                board.action(&id, action, cx);
+                return;
+            }
             if let BlockEvent::Highlight(ids) = event {
                 board.highlighted = ids.clone();
                 cx.notify();
@@ -217,7 +234,7 @@ impl Board {
         );
     }
 
-    fn change_value(&mut self, id: &str, body: &str, cx: &mut Context<Self>) {
+    pub(crate) fn change_value(&mut self, id: &str, body: &str, cx: &mut Context<Self>) {
         if self.block(id).is_none_or(|b| b.streaming || b.body == body) {
             return;
         }
@@ -241,6 +258,7 @@ impl Board {
         if choice && self.busy() {
             self.history.record(self.canvas.clone());
         }
+        let actions = self.change_actions(id, body);
         body.clone_into(&mut self.block_mut(id).unwrap().body);
         if choice {
             self.highlighted.clear();
@@ -249,6 +267,9 @@ impl Board {
             cx.emit(BoardEvent::Choice(crate::choices::chosen(body)));
         }
         self.refresh(&[id.to_owned()], cx);
+        for action in actions {
+            self.apply_action(id, &action, cx);
+        }
         self.save_soon(cx);
     }
 
@@ -319,6 +340,7 @@ impl Board {
     // Conversation
 
     pub fn send(&mut self, text: String, cx: &mut Context<Self>) {
+        let text = format!("{text}{}", self.annotation_context());
         let message = Message {
             text,
             selected: std::mem::take(&mut self.selected),

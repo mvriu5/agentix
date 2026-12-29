@@ -17,7 +17,7 @@ Rebuild the website archives from the project root in PowerShell after changes t
 ```powershell
 cargo build --locked --release
 .\windows\setup-tinyasr.ps1
-Compress-Archive -LiteralPath target/release/agentix.exe,target/release/tinyasr,crates/app/brands/LobeHub-LICENSE.txt -DestinationPath docs/Agentix-Windows.zip -Force
+Compress-Archive -LiteralPath target/release/agentix.exe,target/release/tinyasr,crates/app/brands/LobeHub-LICENSE.txt,crates/app/workbench/LICENSES.txt -DestinationPath docs/Agentix-Windows.zip -Force
 $schemas = Get-ChildItem docs -Filter *.md | ForEach-Object { "docs/$($_.Name)" }
 tar -a -cf docs/Agentix-macOS-source.zip Cargo.toml Cargo.lock crates macos.sh @schemas
 ```
@@ -135,3 +135,14 @@ cargo run -p agentix-blocks --example gallery -- lines
 ```
 
 The bundled [Geist](https://github.com/vercel/geist-font) fonts are under the [SIL Open Font License](crates/app/fonts/Geist-LICENSE).
+
+### Interactive canvas
+
+Ask for a responsive mockup, a quiz, an editable document or a dashboard. The [tool schema](docs/tools.md) describes the component library, shared state and cross-block actions. Open the card's top-right action for the full editor. Follow-up prompts stay in the composer until you send them.
+
+- Shift-drag from empty space to select several blocks. Shift-Alt-drag over a block to mark a region for chat. Double-click a chart point or scene object to reference it.
+- Shift-Ctrl-drag (Shift-Cmd on macOS) from one block to another for a connection. Tool targets receive the source data in `input`. Use the selection toolbar to add a local comment, then press Enter.
+- Drop files or choose **+**. Markdown, text and JSON are stored inline (500 KB maximum). Imported assets are local copies (128 MB per file, 256 MB per batch, 32 files). Exported HTML excludes the local assets. Canvas text, file names, summaries and annotations may be included in the model context when you send a message.
+- PDF summaries are extracted sentences with page links for the first 60 pages. Scans require embedded text. XLSX reads cell values and cached results, without recalculating formulas. Image analysis measures dimensions, brightness and dominant colors. Media decoding depends on system codecs. Waveforms and local German transcription (Windows with TinyASR) accept media up to 48 MB. Use self-contained GLB or OBJ geometry.
+
+The editor loads packaged dependencies offline. Rebuild vendor.js by installing three@0.180.0, pdfjs-dist@5.4.624, fflate@0.8.2, esbuild@0.25.11, marked@16.4.1 and dompurify@3.3.3 into a scratch directory. Copy crates/app/workbench/vendor-entry.js there and run `npx esbuild vendor-entry.js --bundle --minify --global-name=Kit --outfile=vendor.js`. Copy the bundle and both minified PDF.js modules from pdfjs-dist/build into crates/app/workbench. Keep LICENSES.txt in sync.

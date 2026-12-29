@@ -250,7 +250,7 @@ fn main() {
                         let view = cx.new(|cx| BlockView::new(&block, base.clone(), cx));
                         view.update(cx, |view, cx| view.set_scale(scale, cx));
                         cx.subscribe(&view, |_, _, event: &BlockEvent, _| match event {
-                            BlockEvent::Highlight(_) => {},
+                            BlockEvent::Reference(_) | BlockEvent::OpenTool | BlockEvent::Action(_) | BlockEvent::Highlight(_) => {},
                             BlockEvent::Edited(body) => println!("edited {body}"),
                             BlockEvent::Preview(url) => println!("preview {url}"),
                             BlockEvent::Embed(url) => println!("embed {url}"),

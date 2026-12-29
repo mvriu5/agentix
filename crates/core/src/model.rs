@@ -22,6 +22,7 @@ pub enum Kind {
     /// Click-to-load web content, always shown in the preview drawer.
     #[serde(alias = "embed")]
     Iframe,
+    Tool,
     Kanban,
     Calendar,
     Timeline,
@@ -48,6 +49,7 @@ impl Kind {
             Kind::Variants => "variants",
             Kind::Live => "live",
             Kind::Iframe => "iframe",
+            Kind::Tool => "tool",
             Kind::Kanban => "kanban",
             Kind::Calendar => "calendar",
             Kind::Timeline => "timeline",
@@ -72,6 +74,7 @@ impl Kind {
             "form" | "controls" => Kind::Form,
             "variants" => Kind::Variants,
             "live" => Kind::Live,
+            "tool" => Kind::Tool,
             "iframe" | "embed" => Kind::Iframe,
             "kanban" => Kind::Kanban,
             "calendar" => Kind::Calendar,
@@ -169,6 +172,10 @@ pub struct Block {
     pub group: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub connections: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<Vec<(f32, f32)>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dashboard: Option<DashboardRow>,
     /// The agent is still writing `body`, so JSON and SVG may be incomplete.

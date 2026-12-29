@@ -3,6 +3,7 @@
 mod connections;
 mod navigation;
 mod surface;
+mod visual;
 
 use crate::{
     board::{Board, BoardEvent},
@@ -38,6 +39,9 @@ pub const TITLEBAR: f32 = 40.;
 enum Gesture {
     #[default]
     None,
+    Marquee,
+    Ink(String, Vec<(f32, f32)>),
+    Link(String),
     /// Pressed on empty space: moves the view, or clears the selection if it stays put.
     Pan {
         moved: bool,
@@ -130,7 +134,7 @@ impl CanvasView {
             cx.observe(&board, |_, _, cx| cx.notify()),
             cx.subscribe(&board, |view, _, event, _| match event {
                 BoardEvent::Sent => view.follow = true,
-                BoardEvent::Preview { .. } => {}
+                BoardEvent::Draft(_) | BoardEvent::OpenTool(_) | BoardEvent::Preview { .. } => {}
                 BoardEvent::Choice(ids) => {
                     view.follow = false;
                     view.choice = ids.first().cloned();
@@ -327,6 +331,15 @@ impl CanvasView {
         let step = e.position - self.last;
         self.last = e.position;
         match std::mem::take(&mut self.gesture) {
+            Gesture::Ink(id, mut points) => {
+                if let Some(p) = self.normalized(&id, e.position)
+                    && points.len() < 512
+                    && points.last() != Some(&p)
+                {
+                    points.push(p);
+                }
+                self.gesture = Gesture::Ink(id, points);
+            }
             Gesture::Pan { moved: before } => {
                 if before {
                     self.camera.pan(step.x.into(), step.y.into());
@@ -434,6 +447,33 @@ impl CanvasView {
 
     fn mouse_up(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         match std::mem::take(&mut self.gesture) {
+            Gesture::Marquee => {
+                let (x, y) = self.canvas_point(self.start);
+                let (a, b) = self.canvas_point(position);
+                let ids = self
+                    .rects
+                    .iter()
+                    .filter(|(_, r)| {
+                        r.x <= x.max(a)
+                            && r.y <= y.max(b)
+                            && r.x + r.w >= x.min(a)
+                            && r.y + r.h >= y.min(b)
+                    })
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                self.board.update(cx, |board, cx| {
+                    board.selected = ids;
+                    cx.notify();
+                });
+            }
+            Gesture::Ink(id, line) if line.len() > 1 => {
+                self.board.update(cx, |b, cx| b.mark(&id, line, cx))
+            }
+            Gesture::Link(from) => {
+                if let Some((id, _)) = self.hit(position, cx) {
+                    self.board.update(cx, |b, cx| b.link_drop(&from, &id, cx));
+                }
+            }
             // The block kept the movement to itself, to select text.
             Gesture::Press { .. } if self.is_drag(position) => {}
             Gesture::Press { id, add, single } => {

@@ -156,6 +156,7 @@ impl ChartView {
             opening: self.opening && self.from.is_some(),
         };
         let view = cx.entity_id();
+        let entity = cx.entity();
         canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |bounds, hitbox, window, cx| {
@@ -176,7 +177,21 @@ impl ChartView {
                 });
                 let mut pen = Pen { origin: bounds.origin, s: scale, window, cx };
                 let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-                paint::paint(&scene, w, h, mouse, &mut pen);
+                if let Some(label) = paint::paint(&scene, w, h, mouse, &mut pen) {
+                    window.on_mouse_event(move |e: &MouseDownEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Bubble
+                            && e.button == MouseButton::Left
+                            && bounds.contains(&e.position)
+                        {
+                            entity.update(cx, |v, cx| {
+                                v.edit("/selected", label.clone().into(), cx);
+                                if e.click_count >= 2 {
+                                    cx.emit(BlockEvent::Reference(label.to_string()));
+                                }
+                            });
+                        }
+                    });
+                }
             },
         )
         .size_full()

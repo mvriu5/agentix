@@ -9,7 +9,7 @@ fn height(kind: Kind) -> f32 {
     match kind {
         Kind::Text => 24.,
         Kind::Stats => 84.,
-        Kind::Live | Kind::Iframe => 116.,
+        Kind::Live | Kind::Iframe | Kind::Tool => 116.,
         Kind::Variants => 136.,
         Kind::Form | Kind::Widget => 210.,
         Kind::Timeline => 192.,
@@ -81,7 +81,7 @@ fn layout(kind: Kind, w: f32, mut mark: impl FnMut(f32, f32, f32, f32)) {
                 mark(x, 61., cell * 0.32, 10.);
             }
         }
-        Kind::Live | Kind::Iframe => {
+        Kind::Live | Kind::Iframe | Kind::Tool => {
             mark(0., 6., w * 0.65, 10.);
             mark(0., 32., w * 0.45, 24.);
             mark(0., 78., w * 0.22, 30.);

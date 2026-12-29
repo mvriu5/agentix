@@ -30,6 +30,7 @@ fn captions(event: &str, writing: Option<Kind>) -> &'static [&'static str] {
             Some(Kind::Scene) => &["Baut die 3D-Szene auf"],
             Some(Kind::Simulation) => &["Erstellt eine Simulation"],
             Some(Kind::Widget) => &["Erstellt ein Widget"],
+            Some(Kind::Tool) => &["Erstellt ein Werkzeug"],
             Some(Kind::Iframe) => &["Erstellt eine Vorschau"],
             Some(Kind::Text) | None => &[
                 "Schreibt die Antwort",

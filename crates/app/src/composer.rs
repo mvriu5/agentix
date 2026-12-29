@@ -123,7 +123,10 @@ impl Shell {
                     .pb(px(8.))
                     .child(self.pill(cx))
                     .child({
-                        let row = div().flex().items_center().gap(px(6.));
+                        let row = div().flex().items_center().gap(px(6.)).child(
+                            ui::icon_button("import", "plus", "Dateien importieren")
+                                .on_click(cx.listener(|s, _, _, cx| s.choose_files(cx))),
+                        );
                         #[cfg(windows)]
                         let row = row.child(self.microphone(cx));
                         row.child(self.send_button(cx))

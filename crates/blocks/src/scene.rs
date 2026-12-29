@@ -154,6 +154,7 @@ pub(super) fn render(
                 },
                 &hitbox,
             );
+            let targets = scene.targets(bounds.size.width.into(), bounds.size.height.into());
             window.on_mouse_event({
                 let view = view.clone();
                 move |e: &MouseDownEvent, phase, window, cx| {
@@ -164,6 +165,20 @@ pub(super) fn render(
                         cx.stop_propagation();
                         window.prevent_default();
                         view.update(cx, |v, cx| {
+                            if e.click_count >= 2 {
+                                let p = e.position - bounds.origin;
+                                if let Some((_, label)) = targets
+                                    .iter()
+                                    .filter_map(|((x, y), radius, label)| {
+                                        let delta = (f32::from(p.x) - x).hypot(f32::from(p.y) - y);
+                                        (delta <= *radius).then_some((delta, label))
+                                    })
+                                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                                {
+                                    cx.emit(crate::BlockEvent::Reference(label.clone()));
+                                    return;
+                                }
+                            }
                             v.playback.drag = Some((e.position, fixed));
                             if playing {
                                 v.edit("/playing", json!(false), cx);

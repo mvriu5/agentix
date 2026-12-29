@@ -377,6 +377,21 @@ impl Scene {
         raster.image()
     }
 
+    pub(super) fn targets(&self, w: f32, h: f32) -> Vec<(Xy, f32, String)> {
+        let camera = Camera::new(self, w, h);
+        self.objects
+            .iter()
+            .enumerate()
+            .map(|(i, o)| {
+                let pos = camera.view(o.position(o.theta));
+                (
+                    camera.project(pos),
+                    (camera.focal * o.radius() / camera.extent).max(15.),
+                    format!("objects[{i}] {}", o.label),
+                )
+            })
+            .collect()
+    }
     pub fn paint(&self, pen: &mut Pen, w: f32, h: f32, cache: &mut Option<Cached>) {
         if w <= 0. || h <= 0. {
             return;

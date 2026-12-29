@@ -12,7 +12,7 @@ content
 
 Creates a block. If the id exists, its content is replaced in place.
 - id: short, stable, lower case, a-z 0-9 and hyphens.
-- type: text, chart, stats, image, svg, form, grid, comparison, kanban, calendar, timeline, mindmap, flowchart, map, scene, simulation, variants, live, iframe or widget.
+- type: text, chart, stats, image, svg, form, grid, comparison, kanban, calendar, timeline, mindmap, flowchart, map, scene, simulation, variants, live, iframe, tool or widget.
 - title: optional small heading above the content. Do not repeat it in the content.
 - width: third, half, two-thirds or full (default). New blocks use free space in the current viewport. Use layout actions for explicit spatial requests.
 - after: optional id of the block to insert after. Without it, new blocks go to the end.

@@ -200,7 +200,10 @@ impl Input {
     ) {
         self.line_height = px(LINE_HEIGHT * scale);
         self.placeholder = placeholder.to_owned().into();
-        let changed = self.binding.as_ref().is_none_or(|old| old.value != binding.value);
+        let changed = self
+            .binding
+            .as_ref()
+            .is_none_or(|old| old.value != binding.value);
         if changed || !self.focus.is_focused(window) {
             let text = self.clean(&binding.display());
             if text != self.text {
@@ -369,7 +372,9 @@ impl Input {
         match self.bounds {
             Some(bounds) if !self.text.is_empty() => {
                 let local = position - bounds.origin;
-                self.lines.index(local, self.line_height).min(self.text.len())
+                self.lines
+                    .index(local, self.line_height)
+                    .min(self.text.len())
             }
             _ => 0,
         }
@@ -745,14 +750,16 @@ impl Render for Input {
                 input.restore(step, cx);
             }
         }))
-        .on_action(cx.listener(|input, _: &Redo, _, cx| match input.redo.pop() {
-            Some(step) => {
-                input.undo.push(input.step());
-                input.restore(step, cx);
-            }
-            None if input.text.is_empty() && input.binding.is_none() => cx.propagate(),
-            None => {}
-        }))
+        .on_action(
+            cx.listener(|input, _: &Redo, _, cx| match input.redo.pop() {
+                Some(step) => {
+                    input.undo.push(input.step());
+                    input.restore(step, cx);
+                }
+                None if input.text.is_empty() && input.binding.is_none() => cx.propagate(),
+                None => {}
+            }),
+        )
         .on_action(cx.listener(|input, _: &Copy, _, cx| input.copy_selection(cx)))
         .on_action(cx.listener(|input, _: &Cut, _, cx| {
             input.copy_selection(cx);
@@ -767,6 +774,10 @@ impl Render for Input {
         .on_action(cx.listener(|input, _: &Submit, _, cx| {
             // Enter also confirms what an input method is composing.
             if input.marked.is_some() {
+                return;
+            }
+            if input.multiline && input.binding.is_some() {
+                input.insert("\n", cx);
                 return;
             }
             if let Some(binding) = &input.binding {

@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="de">
+    <head>
+        <meta charset="utf-8" />
+        <meta
+            http-equiv="Content-Security-Policy"
+            content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' blob: data: https:; media-src 'self' blob:; worker-src 'self' blob:; connect-src 'self' blob: data:; frame-src 'self' blob:; base-uri 'none'; form-action 'none'"
+        />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>Agentix</title>
+        <style>
+            * {
+                box-sizing: border-box;
+            }
+            body {
+                margin: 0;
+                color: #172131;
+                background: #f7f8fa;
+                font: 14px/1.55 system-ui;
+                overflow-wrap: anywhere;
+                --blue: #226bcb;
+                --line: #e1e6ee;
+            }
+            main {
+                max-width: 1480px;
+                padding: 24px;
+                margin: auto;
+            }
+            h1,
+            h2,
+            h3,
+            p {
+                margin: 0 0 12px;
+            }
+            h1 {
+                font-size: clamp(23px, 3vw, 40px);
+                line-height: 1.16;
+                letter-spacing: -0.03em;
+            }
+            h2 {
+                font-size: 20px;
+            }
+            small,
+            .muted,
+            label {
+                font-size: 12px;
+                color: #627187;
+            }
+            section,
+            .card,
+            dialog {
+                background: white;
+                border: 1px solid var(--line);
+                border-radius: 16px;
+                padding: 20px;
+                min-width: 0;
+                margin: 0 0 16px;
+            }
+            .row,
+            nav {
+                display: flex;
+                align-items: center;
+                gap: 8px;
+                flex-wrap: wrap;
+                margin-bottom: 14px;
+            }
+            .row > * {
+                min-width: 0;
+            }
+            .spread {
+                justify-content: space-between;
+            }
+            button,
+            select,
+            input,
+            textarea {
+                font: inherit;
+                color: inherit;
+                background: white;
+                border-radius: 9px;
+                border: 1px solid var(--line);
+                padding: 8px 12px;
+                max-width: 100%;
+            }
+            button,
+            select,
+            summary,
+            input[type="range"],
+            input[type="color"] {
+                cursor: pointer;
+            }
+            button {
+                font-weight: 550;
+                transition: 0.15s;
+            }
+            button:hover,
+            button.on {
+                color: var(--blue);
+                background: #eff6ff;
+                border-color: #accaf1;
+            }
+            button:active {
+                transform: translateY(1px);
+            }
+            button.primary {
+                background: var(--blue);
+                color: white;
+                border-color: transparent;
+            }
+            input[type="range"] {
+                accent-color: var(--blue);
+                padding: 0;
+            }
+            input[type="color"] {
+                height: 42px;
+                width: 62px;
+                padding: 4px;
+            }
+            textarea {
+                width: 100%;
+                resize: vertical;
+                min-height: 180px;
+            }
+            input:focus,
+            textarea:focus,
+            button:focus-visible {
+                outline: 2px solid #85baff;
+            }
+            .split {
+                display: grid;
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+                gap: 16px;
+            }
+            .grid {
+                display: grid;
+                grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+                gap: 14px;
+            }
+            table {
+                width: 100%;
+                border-collapse: collapse;
+                text-align: left;
+            }
+            th,
+            td {
+                border-bottom: 1px solid var(--line);
+                padding: 9px;
+                white-space: nowrap;
+                max-width: 400px;
+                overflow: hidden;
+                text-overflow: ellipsis;
+            }
+            th {
+                position: sticky;
+                top: 0;
+                background: #f5f7fa;
+                cursor: pointer;
+            }
+            tr:hover td {
+                background: #f3f8ff;
+            }
+            .scroll {
+                overflow: auto;
+                max-height: 62vh;
+            }
+            img,
+            video,
+            audio,
+            canvas,
+            svg,
+            iframe {
+                max-width: 100%;
+                display: block;
+            }
+            iframe {
+                margin: auto;
+                border: 0;
+                background: white;
+                transition: width 0.25s;
+            }
+            img,
+            video {
+                object-fit: contain;
+                max-height: 66vh;
+                margin: auto;
+            }
+            details {
+                margin: 6px;
+                padding-left: 12px;
+                border-left: 1px solid var(--line);
+            }
+            summary {
+                font-weight: 600;
+            }
+            dialog {
+                margin: auto;
+                width: min(560px, 90%);
+                max-height: 90vh;
+            }
+            dialog.drawer {
+                height: 100vh;
+                max-height: 100vh;
+                margin: 0 0 0 auto;
+                border-radius: 16px 0 0 16px;
+            }
+            dialog::backdrop {
+                background: #17213155;
+                backdrop-filter: blur(4px);
+            }
+            dialog:fullscreen {
+                background: #111;
+            }
+            .stage {
+                display: block;
+                width: 100%;
+                background-color: white;
+                background-image: radial-gradient(#d5dce7 1px, transparent 1px);
+                background-size: 18px 18px;
+                touch-action: none;
+                border-radius: 12px;
+                border: 1px solid var(--line);
+                overflow: hidden;
+            }
+            .bar {
+                background: var(--blue);
+                height: 9px;
+                border-radius: 8px;
+                margin: 6px 0 13px;
+            }
+            .large {
+                font-size: 28px;
+                font-weight: 650;
+            }
+            pre {
+                white-space: pre-wrap;
+            }
+            #notice {
+                position: fixed;
+                bottom: 15px;
+                right: 16px;
+                max-width: 80%;
+                background: #172131;
+                color: white;
+                padding: 8px 15px;
+                border-radius: 12px;
+                z-index: 3;
+                pointer-events: none;
+            }
+            #notice:empty {
+                display: none;
+            }
+            @media (max-width: 720px) {
+                main {
+                    padding: 12px;
+                }
+                .split {
+                    grid-template-columns: 1fr;
+                }
+                section {
+                    padding: 14px;
+                }
+            }
+            @media (prefers-reduced-motion: no-preference) {
+                section,
+                dialog {
+                    animation: appear 0.24s ease-out;
+                }
+                @keyframes appear {
+                    from {
+                        opacity: 0;
+                        transform: translateY(6px);
+                    }
+                }
+            }
+        </style>
+    </head>
+    <body>
+        <main id="root">Wird geladen …</main>
+        <div id="notice" role="status"></div>
+        <script src="/vendor.js"></script>
+        <script src="/app.js"></script>
+    </body>
+</html>

@@ -10,6 +10,7 @@ cargo build --locked --release -p agentix
 app="$PWD/target/Agentix.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" target/Agentix.iconset
 install -m 644 crates/app/brands/LobeHub-LICENSE.txt "$app/Contents/Resources/LobeHub-LICENSE.txt"
+install -m 644 crates/app/workbench/LICENSES.txt "$app/Contents/Resources/LICENSES.txt"
 install -m 755 target/release/agentix "$app/Contents/MacOS/agentix"
 for size in 16 32 128 256 512; do
     for scale in 1 2; do

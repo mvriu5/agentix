@@ -130,6 +130,10 @@ impl Store {
         dir
     }
 
+    pub fn assets(&self) -> PathBuf {
+        self.dir.join("assets")
+    }
+
     fn settings_path(&self) -> PathBuf {
         self.dir.join("settings.json")
     }
@@ -270,10 +274,7 @@ pub mod tests {
     fn document(title: &str) -> Document {
         Document {
             modified: 5,
-            sessions: HashMap::from([(
-                Provider::Codex,
-                Session::new("s".into(), "C:/x".into()),
-            )]),
+            sessions: HashMap::from([(Provider::Codex, Session::new("s".into(), "C:/x".into()))]),
             canvas: Canvas {
                 title: Some(title.into()),
                 blocks: vec![Block {
@@ -333,7 +334,10 @@ pub mod tests {
         let session = Session::new("s".into(), "C:/x".into());
         assert!(session.fits(Path::new("C:/x")));
         assert!(!session.fits(Path::new("C:/y")));
-        let old = Session { guide: 1, ..session };
+        let old = Session {
+            guide: 1,
+            ..session
+        };
         assert!(!old.fits(Path::new("C:/x")));
     }
 

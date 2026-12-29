@@ -349,3 +349,63 @@ fn choose_a_design_hides_the_picker_and_only_the_losing_blocks(cx: &mut TestAppC
     cx.simulate_keystrokes("ctrl-shift-z");
     assert_eq!(shown(cx), ["b1", "common", "unrelated"]);
 }
+#[gpui::test]
+fn toolbox_actions_and_links_preserve_sources(cx: &mut TestAppContext) {
+    use agentix_core::model::Kind;
+    use serde_json::{Value, json};
+    let source=Block{id:"palette".into(),kind:Kind::Tool,body:json!({"tool":"theme","colors":["#226bcb"],"state":{"size":22},"onChange":[{"from":"/selected","type":"set","target":"preview","path":"/state/accent"}]}).to_string(),..Default::default()};
+    let target = Block {
+        id: "preview".into(),
+        kind: Kind::Tool,
+        body: json!({"tool":"design","state":{"size":{"$ref":"palette.state.size"}}}).to_string(),
+        ..Default::default()
+    };
+    let (t, cx) = open_blocks(cx, vec![source, target]);
+    t.shell.update_in(cx, |shell, _, cx| {
+        shell.board.update(cx, |b, cx| {
+            b.tool_edit("palette", &json!({"selected":"#226bcb"}), cx);
+            b.tool_edit("preview", &json!({"state":{"size":44}}), cx);
+            b.link_drop("palette", "preview", cx);
+            let raw: Value = serde_json::from_str(&b.block("preview").unwrap().body).unwrap();
+            assert_eq!(raw["state"]["accent"], "#226bcb");
+            assert_eq!(raw["state"]["size"]["$ref"], "palette.state.size");
+            let resolved = agentix_core::bindings::resolve(&b.canvas);
+            let view: Value = serde_json::from_str(&resolved[1].body).unwrap();
+            assert_eq!(view["input"]["size"], 22);
+            b.action(
+                "palette",
+                &json!({"type":"set","target":"preview","path":"/visible","value":false}),
+                cx,
+            );
+            assert!(!b.slots.contains_key("preview"));
+            b.undo(cx);
+            assert!(b.slots.contains_key("preview"));
+            b.action(
+                "palette",
+                &json!({"type":"create","kind":"text","body":"hello"}),
+                cx,
+            );
+            assert_eq!(b.canvas.blocks[2].body, "hello");
+        });
+    });
+}
+#[gpui::test]
+fn toolbox_marquee_and_ink(cx: &mut TestAppContext) {
+    let (t, cx) = open(cx);
+    let gesture = |from, to, alt, cx: &mut VisualTestContext| {
+        let mods = Modifiers {
+            shift: true,
+            alt,
+            ..Modifiers::none()
+        };
+        cx.simulate_mouse_move(from, None, mods);
+        cx.simulate_mouse_down(from, MouseButton::Left, mods);
+        cx.simulate_mouse_move(to, MouseButton::Left, mods);
+        cx.simulate_mouse_up(to, MouseButton::Left, mods);
+    };
+    gesture(at(-32., -15.), at(800., 24.), false, cx);
+    assert_eq!(t.selected(cx).len(), 2);
+    gesture(at(10., 10.), at(100., 21.), true, cx);
+    t.board(cx, |b| assert!(!b.block("a").unwrap().marks.is_empty()));
+    assert!(t.text(cx).contains("markierter Bereich"));
+}

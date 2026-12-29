@@ -96,9 +96,10 @@ fn field_input(
     window: &mut Window,
     cx: &mut Context<BlockView>,
 ) -> AnyElement {
+    let document = binding.pointer == "/text";
     let key = format!("editor-{:?}-{}", cx.entity_id(), binding.pointer);
     let field = window.use_keyed_state(key, cx, |window, cx| {
-        let input = editor::Input::new("", false, cx);
+        let input = editor::Input::new("", document, cx);
         cx.on_blur(&input.focus_handle(cx), window, |_, _, cx| cx.notify())
             .detach();
         input
@@ -110,7 +111,7 @@ fn field_input(
     div()
         .w_full()
         .min_w_0()
-        .h(px(32. * scale))
+        .h(px(if document { 165. * scale } else { 32. * scale }))
         .flex()
         .items_center()
         .rounded(px(7. * scale))

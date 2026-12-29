@@ -26,6 +26,7 @@ pub struct Surface(pub Entity<CanvasView>);
 struct Item {
     id: String,
     title: Option<SharedString>,
+    comments: Vec<String>,
     view: Entity<BlockView>,
     revision: u64,
     /// 0 when it appears, 1 once it is fully there.
@@ -60,6 +61,7 @@ fn items(board: &Board, animate: bool) -> Vec<Item> {
             .map_or(1., |born| (born.elapsed().as_secs_f32() / FADE).min(1.));
         Some(Item {
             id: block.id.clone(),
+            comments: block.comments.clone(),
             title: block.title.clone().map(SharedString::from),
             view: slot.view.clone(),
             revision: slot.revision,
@@ -109,6 +111,16 @@ fn measure(
                 .child(title)
         }))
         .child(item.view.clone())
+        .children(item.comments.iter().map(|note| {
+            div()
+                .mt(px(8. * zoom))
+                .border_l_2()
+                .border_color(theme::accent())
+                .pl(px(8. * zoom))
+                .text_size(px(13. * zoom))
+                .text_color(theme::muted())
+                .child(note.clone())
+        }))
         .into_any_element();
     let space = size(AvailableSpace::Definite(width), AvailableSpace::MinContent);
     let height = element.layout_as_root(space, window, cx).height;
@@ -120,6 +132,15 @@ impl Surface {
         let board = self.0.read(cx).board.clone();
         let any_pinned = item.pinned;
         let reset = board.clone();
+        let note = board.clone();
+        let reference = board.clone();
+        let erase = board.clone();
+        let id = item.id.clone();
+        let key = id.clone();
+        let marked = board
+            .read(cx)
+            .block(&id)
+            .is_some_and(|b| !b.marks.is_empty());
         div()
             .occlude()
             .flex()
@@ -130,6 +151,40 @@ impl Surface {
             .border_color(theme::border())
             .rounded(px(10.))
             .shadow(ui::shadow())
+            .child(
+                ui::icon_button(
+                    "reference",
+                    "target-block",
+                    "Im Chat bearbeiten · Umschalt+Alt zeichnen · Umschalt+Strg verbinden",
+                )
+                .on_click(move |_, _, cx| {
+                    reference.update(cx, |b, cx| {
+                        cx.emit(crate::board::BoardEvent::Draft(format!(
+                            "[{}] ",
+                            b.selected.join(", ")
+                        )))
+                    })
+                }),
+            )
+            .child(
+                ui::icon_button(
+                    "comment",
+                    "note-block",
+                    "Lokalen Kommentar schreiben und mit Enter speichern",
+                )
+                .on_click(move |_, _, cx| {
+                    note.update(cx, |_, cx| {
+                        cx.emit(crate::board::BoardEvent::Draft(format!("/note {id} ")))
+                    })
+                }),
+            )
+            .when(marked, |el| {
+                el.child(
+                    ui::icon_button("erase", "reset", "Markierungen löschen").on_click(
+                        move |_, _, cx| erase.update(cx, |b, cx| b.mark(&key, vec![], cx)),
+                    ),
+                )
+            })
             .when(any_pinned, |el| {
                 let tip = "Position zurücksetzen";
                 el.child(
@@ -456,6 +511,7 @@ impl Element for Surface {
                 ));
                 block.element.paint(window, cx);
             }
+            self.0.read(cx).paint_visual(window, cx);
             for element in prepaint.grip.iter_mut().chain(&mut prepaint.toolbar) {
                 element.paint(window, cx);
             }
@@ -467,6 +523,15 @@ impl Surface {
     fn listen(&self, hitbox: &Hitbox, window: &mut Window) {
         let (view, area) = (self.0.clone(), hitbox.clone());
         window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture
+                && area.is_hovered(window)
+                && e.button == MouseButton::Left
+                && e.modifiers.shift
+                && view.update(cx, |v, cx| v.visual_start(e, cx))
+            {
+                cx.stop_propagation();
+                return;
+            }
             if phase == DispatchPhase::Bubble && area.is_hovered(window) {
                 view.update(cx, |view, cx| view.mouse_down(e, window, cx));
             }

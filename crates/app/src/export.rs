@@ -53,6 +53,11 @@ fn document(canvas: &Canvas, selection: Option<&[String]>, images: &Images) -> S
                 data =
                     json!({"alt":data["alt"],"png":images.get(&b.id).and_then(|img|encoded(img))});
             }
+            if b.kind == Kind::Tool
+                && let Some(map) = data.as_object_mut()
+            {
+                map.remove("files");
+            }
             if b.kind == Kind::Live {
                 data = json!({"value":data["value"],"unit":data["unit"]});
             }

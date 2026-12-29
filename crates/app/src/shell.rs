@@ -69,6 +69,7 @@ pub struct Shell {
     pub input: Entity<Input>,
     pub menu: Menu,
     pub tools: bool,
+    pub focus_draft: bool,
     pub notice: Option<String>,
     #[cfg(windows)]
     pub recording: Option<crate::dictation::Recording>,
@@ -137,6 +138,7 @@ impl Shell {
             input,
             menu: Menu::None,
             tools: false,
+            focus_draft: false,
             notice: None,
             #[cfg(windows)]
             recording: None,
@@ -172,6 +174,12 @@ impl Shell {
             return;
         }
         self.input.update(cx, |input, cx| input.set_text("", cx));
+        if let Some((id, note)) = text.strip_prefix("/note ").and_then(|v| v.split_once(' '))
+            && self.board.read(cx).block(id).is_some()
+        {
+            self.board.update(cx, |b, cx| b.comment(id, note, cx));
+            return;
+        }
         self.board.update(cx, |board, cx| board.send(text, cx));
     }
 
@@ -327,6 +335,9 @@ fn placement(window: &Window) -> Placement {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.focus_draft) {
+            window.focus(&self.input.focus_handle(cx), cx);
+        }
         if self.background.iter().any(|board| !board.read(cx).busy()) {
             cx.defer_in(window, |shell, _, cx| shell.retire(cx));
         }
@@ -378,6 +389,10 @@ impl Render for Shell {
                 .into_any_element();
         }
         div()
+            .id("shell-root")
+            .on_drop(cx.listener(|s, paths: &gpui::ExternalPaths, _, cx| {
+                s.import_files(paths.paths().to_vec(), cx)
+            }))
             .key_context("Shell")
             .size_full()
             .flex()

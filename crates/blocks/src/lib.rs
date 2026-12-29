@@ -16,6 +16,7 @@ mod scene;
 mod simulation;
 mod skeletons;
 mod timeline;
+mod tool;
 mod widget;
 use agentix_core::expr;
 mod image;
@@ -32,12 +33,15 @@ use gpui::{AnyElement, Context, EventEmitter, IntoElement, Render, Window, div, 
 use image::ImageView;
 use markdown::Markdown;
 use serde_json::Value;
+use skeletons::skeleton;
 use stats::Stats;
 use std::path::PathBuf;
-use skeletons::skeleton;
 use svg::SvgView;
 
 pub enum BlockEvent {
+    Reference(String),
+    OpenTool,
+    Action(Value),
     Highlight(Vec<String>),
     /// The user changed the block itself, for example with a slider. The new body.
     Edited(String),
@@ -345,6 +349,7 @@ impl Render for BlockView {
                     Kind::Grid => grid::render(json, &self.raw, scale, window, cx),
                     Kind::Comparison => comparison::render(json, scale, window, cx),
                     Kind::Form => form::render(json, scale, window, cx),
+                    Kind::Tool => tool::render(json, scale, window, cx),
                     Kind::Variants => feeds::variants(json, scale, cx),
                     Kind::Live => feeds::render(json, &self.raw, &self.feed, scale, cx),
                     Kind::Iframe => embed::render(json, &self.raw, self.streaming, scale, cx),

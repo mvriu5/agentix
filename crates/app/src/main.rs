@@ -5,8 +5,8 @@ mod board;
 mod browser;
 mod camera;
 mod canvas;
-mod composer;
 mod choices;
+mod composer;
 #[cfg(debug_assertions)]
 mod debug;
 #[cfg(windows)]
@@ -24,6 +24,7 @@ mod store;
 mod studio;
 mod titlebar;
 mod ui;
+mod workbench;
 
 use gpui::{
     App, AppContext, Bounds, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,

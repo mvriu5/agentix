@@ -350,6 +350,34 @@ impl Shell {
             )
     }
 }
+#[cfg(windows)]
+pub(crate) fn decode_clip(encoded: String) -> Result<String> {
+    use base64::Engine;
+    let pcm = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|_| "Ungültige Aufnahme")?;
+    if pcm.len() > 320000 {
+        return Err("Audioabschnitt zu lang");
+    }
+    let root = std::env::current_exe()
+        .map_err(|_| SETUP)?
+        .with_file_name("tinyasr");
+    let models = models(&root)?;
+    let mut session = tinyasr::Session::new(&models, &["de"], recognition_options());
+    let mut transcript = Transcript::default();
+    for chunk in pcm.chunks(640) {
+        let samples = chunk
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| i16::from_le_bytes(*b) as f32 / 32768.)
+            .collect::<Vec<_>>();
+        transcript.push(session.push(&samples));
+    }
+    transcript.push(session.finish());
+    Ok(transcript.text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

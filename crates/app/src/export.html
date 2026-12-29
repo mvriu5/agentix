@@ -29,6 +29,7 @@ function display(a,k,d){
  if(k==='svg'){const img=el(a,'img');img.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(d);return}
  if(k==='image'){if(!d.png)return el(a,'p',d.alt||'Bild');const img=el(a,'img');img.src='data:image/png;base64,'+d.png;img.alt=d.alt||'';return}
  if(k==='text'){for(const line of d.split('\n'))el(a,/^#+ /.test(line)?'h3':'p',line.replace(/^#+ /,'').replaceAll('**',''));return}
+ if(k==='tool'){el(a,'small',d.tool);el(a,'p',d.text||d.summary||d.description||d.formula||'');if(d.transcript)el(a,'pre',d.transcript);if(d.items||d.nodes||d.rows||d.state)el(a,'pre',JSON.stringify(d.items||d.nodes||d.rows||d.state,null,2));return}
  if(k==='live')return el(a,'b',val(d.value)+' '+(d.unit||''))
  if(k==='stats'){for(const v of d.items){const s=el(a,'section');el(s,'small',v.label);el(s,'b',val(v.value));el(s,'small',v.change)}return}
  if(k==='grid'){

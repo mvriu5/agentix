@@ -11,6 +11,7 @@ pub mod spatial;
 /// System prompt for every agent. Also the reference for block formats.
 pub const GUIDE: &str = concat!(
     include_str!("guide.md"),
+    include_str!("../../../docs/tools.md"),
     "\n# Native components and live data\n",
     include_str!("../../../docs/form.md"),
     "\n",
