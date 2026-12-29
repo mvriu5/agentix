@@ -1,6 +1,6 @@
 //! Opens, renames and deletes saved canvases.
 
-use super::row;
+use super::{Menu, appear, row};
 use crate::{
     board::Board,
     input::{Input, InputEvent},
@@ -36,7 +36,6 @@ enum Row {
         input: Entity<Input>,
         _enter: Subscription,
     },
-    Delete(String),
 }
 
 impl Canvases {
@@ -204,7 +203,6 @@ impl Shell {
                     .child(input.clone())
                     .into_any_element();
             }
-            Row::Delete(i) if *i == id => return self.delete_row(id, cx),
             _ => {}
         }
         let current = self.board.read(cx).id == id;
@@ -222,9 +220,15 @@ impl Shell {
             cx.stop_propagation();
             shell.start_rename(&rename, window, cx);
         });
-        let delete = cx.listener(move |shell, _, _, cx| {
+        let delete_title = title.clone();
+        let delete = cx.listener(move |shell, e: &gpui::ClickEvent, _, cx| {
             cx.stop_propagation();
-            shell.set_row(Row::Delete(delete.clone()), cx);
+            shell.menu = Menu::Delete {
+                id: delete.clone(),
+                title: delete_title.clone(),
+                y: e.position().y.into(),
+            };
+            cx.notify();
         });
         let actions = div()
             .flex()
@@ -232,7 +236,11 @@ impl Shell {
             .opacity(0.)
             .group_hover(group.clone(), |el| el.opacity(1.))
             .child(ui::icon_button(("rename", at), "pencil", "Umbenennen").on_click(rename))
-            .child(ui::icon_button(("delete", at), "trash", "Löschen").on_click(delete));
+            .child(
+                ui::icon_button(("delete", at), "trash", "Löschen")
+                    .debug_selector(move || format!("delete-{at}").into())
+                    .on_click(delete),
+            );
         row(("canvas", at))
             .group(group)
             .flex_none()
@@ -250,39 +258,63 @@ impl Shell {
             .into_any_element()
     }
 
-    fn delete_row(&self, id: String, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn delete_menu(
+        &self,
+        id: String,
+        title: String,
+        y: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let action = |name: &'static str| {
             ui::button(name)
-                .h(px(24.))
+                .h(px(30.))
                 .px(px(8.))
                 .rounded(px(6.))
                 .font_weight(FontWeight::MEDIUM)
         };
         let keep = action("keep")
+            .debug_selector(|| "keep".into())
             .hover(|el| el.bg(theme::subtle()))
             .child("Abbrechen")
-            .on_click(cx.listener(|shell, _, _, cx| shell.set_row(Row::None, cx)));
+            .on_click(cx.listener(|shell, _, w, cx| shell.close_menu(w, cx)));
         let confirm = action("confirm-delete")
             .bg(theme::bad())
             .text_color(white())
             .hover(|el| el.bg(theme::bad().opacity(0.88)))
             .child("Löschen")
             .on_click(cx.listener(move |shell, _, window, cx| {
+                shell.close_menu(window, cx);
                 shell.delete_canvas(&id, window, cx);
             }));
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .w_full()
-            .h(px(32.))
-            .pl(px(9.))
-            .pr(px(4.))
-            .gap(px(4.))
-            .child(div().flex_1().child("Endgültig löschen?"))
-            .child(keep)
-            .child(confirm)
-            .into_any_element()
+        let height = f32::from(window.viewport_size().height) - crate::canvas::TITLEBAR;
+        let anchor = y - crate::canvas::TITLEBAR;
+        let top = anchor - 138.;
+        appear(
+            "delete-menu",
+            ui::popover()
+                .absolute()
+                .left(px(8.))
+                .top(px(top.clamp(4., (height - 114.).max(4.))))
+                .w(px(244.))
+                .p_3()
+                .gap_1()
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child("Endgültig löschen?"),
+                )
+                .child(div().truncate().text_color(theme::muted()).child(title))
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .mt_1()
+                        .child(keep)
+                        .child(confirm),
+                ),
+        )
     }
 
     fn set_row(&mut self, special: Row, cx: &mut Context<Self>) {
@@ -348,7 +380,14 @@ impl Shell {
         let menu = &self.sidebar;
         match menu.entries.first().cloned() {
             Some(entry) if name == "rename" => self.start_rename(&entry, window, cx),
-            Some(entry) => self.set_row(Row::Delete(entry.id), cx),
+            Some(entry) => {
+                self.menu = Menu::Delete {
+                    id: entry.id,
+                    title: entry.title.unwrap_or_else(|| UNTITLED.into()),
+                    y: 148.,
+                };
+                cx.notify();
+            }
             None => {}
         }
     }

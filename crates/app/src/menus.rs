@@ -19,6 +19,11 @@ pub enum Menu {
 
     Agents,
     Profile,
+    Delete {
+        id: String,
+        title: String,
+        y: f32,
+    },
 }
 
 impl Menu {
@@ -39,20 +44,16 @@ impl Shell {
         let menu = match &self.menu {
             Menu::None => return None,
 
+            Menu::Delete { id, title, y } => {
+                self.delete_menu(id.clone(), title.clone(), *y, window, cx)
+            }
             Menu::Profile => {
                 let prefs = &self.prefs.read(cx).settings.profiles;
-                let mut panel = div()
+                let mut panel = ui::popover()
                     .absolute()
-                    .left(px(10.))
-                    .bottom(px(66.))
-                    .w(px(235.))
-                    .bg(theme::surface())
-                    .border_1()
-                    .border_color(theme::border())
-                    .rounded(px(14.))
-                    .shadow(ui::shadow())
-                    .p_2()
-                    .text_size(px(13.))
+                    .left(px(8.))
+                    .bottom(px(62.))
+                    .w(px(244.))
                     .child(
                         div()
                             .p_2()
@@ -64,11 +65,14 @@ impl Shell {
                     .into_iter()
                     .enumerate()
                 {
-                    panel = panel.child(row(("profile", i)).child(name).on_click(cx.listener(
-                        move |s, _, _, cx| {
-                            s.settings_drawer(if i == 0 { "Profil" } else { name }, cx)
-                        },
-                    )));
+                    panel = panel.child(
+                        row(("profile", i))
+                            .debug_selector(move || name.into())
+                            .child(name)
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.settings_drawer(if i == 0 { "Profil" } else { name }, cx)
+                            })),
+                    );
                 }
                 appear("profile-menu", panel)
             }

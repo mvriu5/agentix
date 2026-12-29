@@ -418,7 +418,8 @@ impl Render for Shell {
             shell.browser = None;
             shell.toggle_canvases(window, cx);
         });
-        let blocked = self.menu.is_open() || self.browser.is_some() || self.tools;
+        // Sidebar popovers never overlap the native canvas editors.
+        let blocked = matches!(self.menu, Menu::Agents) || self.browser.is_some() || self.tools;
         if self.canvas.read(cx).blocked != blocked {
             self.canvas.update(cx, |v, cx| {
                 v.blocked = blocked;

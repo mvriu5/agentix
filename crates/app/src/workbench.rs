@@ -68,6 +68,14 @@ impl Session {
                     "text/javascript",
                     Cow::Borrowed(include_bytes!("../workbench/pdf.worker.min.mjs")),
                 ),
+                "/claude.svg" => (
+                    "image/svg+xml",
+                    Cow::Borrowed(include_bytes!("../brands/claude.svg")),
+                ),
+                "/codex.svg" => (
+                    "image/svg+xml",
+                    Cow::Borrowed(include_bytes!("../brands/codex.svg")),
+                ),
                 "/data" => ("application/json", Cow::Owned(data.as_bytes().to_vec())),
                 path => {
                     let Some(file) = path

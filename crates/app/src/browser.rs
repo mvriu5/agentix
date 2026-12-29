@@ -701,6 +701,9 @@ fn native_preview_mounts_iframe() {
     }
     let ready = Arc::new(AtomicBool::new(false));
     let done = ready.clone();
+    // Shell flushes its last viewport during application shutdown.
+    let store_guard = Arc::new(crate::store::tests::Temp::new());
+    let temp = store_guard.clone();
     gpui_platform::application().run(move |cx| {
         let host = Rc::new(RefCell::new(Host::default()));
         let tools = Rc::new(RefCell::new(Host::default()));
@@ -766,7 +769,6 @@ fn native_preview_mounts_iframe() {
                     });
                 }
             }
-            let temp = crate::store::tests::Temp::new();
             if !ok || !restored_editors(cx, &temp).await {
                 done.store(false, Ordering::Release);
             }

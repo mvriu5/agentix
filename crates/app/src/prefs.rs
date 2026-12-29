@@ -87,8 +87,25 @@ impl Prefs {
         match event {
             Event::ClaudeTokens(n) => self.claude_tokens = self.claude_tokens.saturating_add(*n),
             Event::ClaudeWindow(v) => {
-                self.claude_windows.retain(|w| w["minutes"] != v["minutes"]);
-                self.claude_windows.push(v.clone());
+                if let Some(old) = self
+                    .claude_windows
+                    .iter_mut()
+                    .find(|w| w["minutes"] == v["minutes"])
+                {
+                    let mut next = v.clone();
+                    if next["reset"].is_null() {
+                        next["reset"] = old["reset"].clone();
+                    }
+                    if next["reset"] == old["reset"]
+                        && next["percent"].is_null()
+                        && next["blocked"] != true
+                    {
+                        next["percent"] = old["percent"].clone();
+                    }
+                    *old = next;
+                } else {
+                    self.claude_windows.push(v.clone());
+                }
             }
             _ => {}
         }
@@ -176,6 +193,23 @@ pub fn effort_name(value: &str) -> &str {
 mod tests {
     use super::*;
     use crate::store::tests::Temp;
+
+    #[test]
+    fn claude_usage_survives_partial_updates_only_until_reset() {
+        let temp = Temp::new();
+        let mut prefs = Prefs::new(Arc::new(temp.store()));
+        for (reset, percent) in [(12, Some(41)), (12, None), (18, None)] {
+            prefs.record(&agentix_core::agent::Event::ClaudeWindow(
+                serde_json::json!({
+                    "minutes":300,"reset":reset,"percent":percent
+                }),
+            ));
+            assert_eq!(
+                prefs.claude_windows[0]["percent"].as_u64(),
+                (reset == 12).then_some(41)
+            );
+        }
+    }
 
     #[gpui::test]
     fn effort_survives_reload_and_is_scoped_to_each_model(cx: &mut gpui::TestAppContext) {

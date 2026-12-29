@@ -44,10 +44,11 @@ pub(super) fn slider(prefs: &Entity<Prefs>, window: &mut Window, cx: &mut Contex
     let key = choose.clone();
     let control = canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-        move |bounds, hitbox, window, _| {
+        move |bounds, hitbox, window, cx| {
             window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
-            let left = f32::from(bounds.left()) + 8.;
-            let width = (f32::from(bounds.size.width) - 16.).max(1.);
+            let left = f32::from(bounds.left()) + 14.;
+            let width = (f32::from(bounds.size.width) - 28.).max(1.);
+            let dragging = *held.read(cx);
             let edit = move |x: Pixels, cx: &mut App| {
                 choose(index((f32::from(x) - left) / width, count), cx)
             };
@@ -60,6 +61,7 @@ pub(super) fn slider(prefs: &Entity<Prefs>, window: &mut Window, cx: &mut Contex
                 {
                     cx.stop_propagation();
                     drag.update(cx, |drag, _| *drag = true);
+                    window.refresh();
                     start(e.position.x, cx);
                 }
             });
@@ -75,13 +77,14 @@ pub(super) fn slider(prefs: &Entity<Prefs>, window: &mut Window, cx: &mut Contex
                     }
                 }
             });
-            window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+            window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture
                     && e.button == MouseButton::Left
                     && *held.read(cx)
                 {
                     cx.stop_propagation();
                     held.update(cx, |drag, _| *drag = false);
+                    window.refresh();
                     edit(e.position.x, cx);
                 }
             });
@@ -89,36 +92,50 @@ pub(super) fn slider(prefs: &Entity<Prefs>, window: &mut Window, cx: &mut Contex
             let offset = |step| width * step as f32 / count as f32;
             let mut draw = |x: f32, w: f32, h: f32, color: gpui::Hsla| {
                 let area = Bounds::new(point(px(left + x), px(y - h / 2.)), size(px(w), px(h)));
-                window.paint_quad(fill(area, color).corner_radii(Corners::all(px(h / 2.))));
+                window.paint_quad(fill(area, color).corner_radii(Corners::all(px(w.min(h) / 2.))));
             };
-            draw(0., width, 4., theme::border());
-            if selected > 0 {
-                draw(0., offset(selected), 4., theme::accent());
+            // Place a taller tick at every snap point, including Auto.
+            let ticks = (width / (5. * count as f32)).round().max(2.) as usize;
+            let x = offset(selected);
+            for i in 0..=count * ticks {
+                let t = i as f32 / (count * ticks) as f32;
+                let major = i % ticks == 0;
+                let color = if i <= selected * ticks {
+                    theme::accent().opacity(0.55 + 0.45 * t)
+                } else if major {
+                    theme::faint()
+                } else {
+                    theme::border()
+                };
+                let h = 5. + 10. * t + if major { 8. } else { 0. };
+                draw(width * t - 1.5, 3., h, color);
             }
-            for i in 0..=count {
-                draw(
-                    offset(i) - 3.,
-                    6.,
-                    6.,
-                    if i <= selected {
-                        theme::accent()
-                    } else {
-                        theme::faint()
-                    },
-                );
-            }
-            draw(offset(selected) - 7., 14., 14., theme::accent());
-            draw(offset(selected) - 4.5, 9., 9., theme::surface());
+            let halo = if dragging { 28. } else { 24. };
+            draw(x - halo / 2., halo, halo, theme::accent().opacity(0.16));
+            draw(x - 9., 18., 18., theme::accent());
+            draw(x - 6., 12., 12., theme::surface());
+            draw(x - 3., 6., 6., theme::accent());
         },
     )
     .w_full()
-    .h(px(26.));
+    .h(px(36.));
     root.child(
         div()
             .flex()
+            .items_center()
             .justify_between()
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(theme::text())
             .child("Reasoning")
-            .child(div().text_color(theme::accent()).child(value)),
+            .child(
+                div()
+                    .rounded_full()
+                    .px_2()
+                    .py(px(2.))
+                    .bg(theme::accent().opacity(0.1))
+                    .text_color(theme::accent())
+                    .child(value),
+            ),
     )
     .child(
         div()

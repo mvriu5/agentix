@@ -175,6 +175,14 @@ impl Shell {
         cx.spawn(async move|this,cx|{
  while let Ok(raw)=rx.recv().await{
  let Ok(msg)=serde_json::from_str::<serde_json::Value>(&raw)else{continue};
+ if msg["openClaudeUsage"]==true {
+    let _=this.update(cx,|s,cx|{
+        if handle.upgrade().is_some_and(|session|s.browser.as_ref().is_some_and(|d|d.owns(&session))){
+            cx.open_url("https://claude.ai/settings/usage");
+        }
+    });
+    continue;
+ }
  #[cfg(any(windows,target_os="macos"))]
  if msg["accounts"]==true{
     let _=this.update(cx,|s,cx|s.load_accounts(handle.clone(),cx));

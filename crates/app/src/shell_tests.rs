@@ -459,6 +459,38 @@ fn profile_is_anchored_below_the_canvas_list(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn sidebar_popovers_handle_clicks_without_hiding_editors(cx: &mut TestAppContext) {
+    let (t, cx) = open(cx);
+    cx.simulate_keystrokes("ctrl-b");
+    cx.run_until_parked();
+    let click = |name: &'static str, cx: &mut VisualTestContext| {
+        let bounds = cx.debug_bounds(name).unwrap();
+        assert!(bounds.right() <= px(260.));
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+    };
+    click("delete-0", cx);
+    assert!(
+        t.shell
+            .read_with(cx, |s, _| matches!(s.menu, Menu::Delete { .. }))
+    );
+    click("keep", cx);
+    assert!(t.shell.read_with(cx, |s, _| !s.menu.is_open()));
+    for label in ["Einstellungen", "Integrationen", "Nutzung"] {
+        cx.simulate_click(point(px(68.), px(865.)), Modifiers::none());
+        cx.run_until_parked();
+        assert!(t.shell.read_with(cx, |s, cx| !s.canvas.read(cx).blocked));
+        click(label, cx);
+        assert!(
+            t.shell
+                .read_with(cx, |s, _| s.browser.is_some() && !s.menu.is_open())
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
 fn editors_mount_in_the_canvas_without_opening_a_drawer(cx: &mut TestAppContext) {
     let tools = ["whiteboard", "spreadsheet"]
         .into_iter()

@@ -200,6 +200,16 @@ fn read(value: &Value, session: &mut Option<String>, out: &mut Output) -> Option
     if !value["parent_tool_use_id"].is_null() {
         return None;
     }
+    if let Some(limits) = value["rate_limits"].as_object() {
+        for key in ["five_hour", "seven_day"] {
+            if let Some(mut item) = limits.get(key).filter(|v| v.is_object()).cloned() {
+                item["rateLimitType"] = serde_json::json!(key);
+                if let Some(window) = super::account::claude_window(&item) {
+                    out.send(Event::ClaudeWindow(window));
+                }
+            }
+        }
+    }
     match value["type"].as_str()? {
         "system" => match value["subtype"].as_str()? {
             "init" => {

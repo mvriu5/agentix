@@ -22,7 +22,7 @@ impl Provider {
                 .ok()?;
                 let data: Value = serde_json::from_str(&text).ok()?;
                 (ok && data["loggedIn"] == true)
-                    .then(|| json!({"email":data["email"],"plan":data["subscriptionType"]}))
+                    .then(|| json!({"email":data["email"],"plan":data["subscriptionType"].as_str().or(data["planTier"].as_str())}))
             }
             Self::Codex => codex(),
         }
@@ -89,14 +89,32 @@ fn codex() -> Option<Value> {
 }
 
 pub(super) fn claude_window(data: &Value) -> Option<Value> {
-    let minutes = match data["rateLimitType"].as_str()? {
+    let minutes = match data["rateLimitType"]
+        .as_str()
+        .or(data["rate_limit_type"].as_str())?
+    {
         "five_hour" => 300,
         "seven_day" => 10080,
         _ => return None,
     };
+    let percent = data["utilization"]
+        .as_f64()
+        .map(|n| 100. * n)
+        .or(data["used_percentage"].as_f64())
+        .filter(|n| (0.0..=100.0).contains(n));
+    let reset = data["resetsAt"].as_u64().or(data["resets_at"].as_u64());
     Some(
-        json!({"minutes":minutes,"percent":data["utilization"].as_f64().map(|n|100.*n),"reset":data["resetsAt"],"blocked":data["status"]=="rejected"}),
+        json!({"minutes":minutes,"percent":percent,"reset":reset,"blocked":data["status"]=="rejected"}),
     )
+}
+
+#[test]
+fn weekly_limit_accepts_percentage_without_scaling_twice() {
+    let data = json!({"rate_limit_type":"seven_day","used_percentage":42.5,"resets_at":123});
+    let w = claude_window(&data).unwrap();
+    assert_eq!(w["minutes"], 10080);
+    assert_eq!(w["percent"], 42.5);
+    assert_eq!(w["reset"], 123);
 }
 
 #[test]

@@ -94,6 +94,15 @@ if (document.querySelector("#root button") && document.body.classList.contains("
             { provider: "Claude", tokens: 125 },
         ])
         check(root.querySelector("progress").value === 37 && root.textContent.includes("125 Token"), "Account usage")
+        check(root.querySelectorAll(".claude .meter").length === 2 && !root.querySelector(".claude progress"), "Unknown Claude usage")
+        window.showAccounts([{provider:"Claude",windows:[
+            {minutes:300,percent:0,reset:Date.now()/1000+3600},
+            {minutes:10080,percent:61,reset:Date.now()/1000+7200},
+        ]}])
+        check(Array.from(root.querySelectorAll(".claude progress"), p => p.value).join(",") === "0,61", "Claude windows")
+        window.showAccounts([{provider:"Claude",windows:[{minutes:300,percent:88,reset:1},{minutes:10080,blocked:true}]}])
+        check(!root.querySelector(".claude progress") && root.textContent.includes("Limit erreicht"), "Expired and blocked Claude limits")
+        root.classList.remove("settings")
         reset({ text: "**Title**" })
         documentEditor()
         check(root.querySelector("strong")?.textContent === "Title", "Markdown")

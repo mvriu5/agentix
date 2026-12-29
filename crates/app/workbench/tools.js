@@ -947,49 +947,58 @@ function settings() {
     }
     function usage() {
         if (!accounts) refreshAccounts()
-        let bar = row(root)
+        const bar = row(root)
         bar.classList.add("spread")
-        el(bar, "strong", "Verbundene Konten")
+        el(bar, "h2", "Nutzung & Limits")
         btn(bar, loading ? "Wird geladen …" : "Aktualisieren", () => {
             refreshAccounts()
             draw()
         }).disabled = loading
-        for (const a of accounts || []) {
-            let box = card(root),
-                heading = row(box)
-            heading.classList.add("spread")
-            el(heading, "strong", a.provider)
-            if (a.plan) el(heading, "small", String(a.plan).toUpperCase())
-            if (a.error) {
-                el(box, "p", a.error)
-                continue
-            }
-            el(box, "p", a.email || "Konto verbunden")
-            let windows = (a.windows || []).filter((w) => !w.reset || w.reset * 1000 > Date.now())
-            for (const w of windows) {
-                let line = row(box)
+        for (const provider of ["Claude", "Codex"]) {
+            const a = accounts?.find((item) => item.provider === provider)
+            const claude = provider === "Claude"
+            const box = card(root)
+            box.className = claude ? "account claude" : "account codex"
+            const heading = row(box)
+            el(heading, "span", null, "provider-mark")
+            const identity = el(heading, "div", null, "identity")
+            el(identity, "strong", provider)
+            el(identity, "small", a?.error || a?.email || (a ? "Konto verbunden" : "Konto wird geprüft …"))
+            if (a?.plan) el(heading, "span", a.plan, "plan")
+            const windows = (a?.windows || []).filter(w => !w.reset || w.reset * 1000 > Date.now())
+            const limits = claude ? [300, 10080].map(minutes => windows.find(w => w.minutes === minutes) || { minutes }) : windows
+            for (const w of limits) {
+                const meter = el(box, "div", null, "meter")
+                const line = row(meter)
                 line.classList.add("spread")
                 el(line, "span", w.minutes === 10080 ? "7 Tage" : !w.minutes ? "Limit" : w.minutes % 60 ? w.minutes + " Min." : w.minutes / 60 + " Stunden")
                 if (Number.isFinite(w.percent)) {
-                    el(line, "strong", Math.round(w.percent) + " % genutzt")
-                    let track = el(box, "progress")
+                    el(line, "strong", w.blocked ? "Limit erreicht" : Math.round(w.percent) + " % genutzt")
+                    const track = el(meter, "progress")
                     track.max = 100
                     track.value = w.percent
-                    track.setAttribute("aria-label", "Genutztes Kontingent")
-                } else el(line, "small", w.blocked ? "Limit erreicht" : "Keine Prozentangabe")
-                if (w.reset) el(box, "p", "Nächster Reset am " + new Date(w.reset * 1000).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" }))
+                    if (w.blocked || w.percent >= 90) track.className = "warning"
+                    track.setAttribute("aria-label", provider + " · " + line.firstChild.textContent)
+                } else el(line, "small", w.blocked ? "Limit erreicht" : !a ? "Wird geprüft …" : "Kein Messwert")
+                if (w.reset) el(meter, "small", "Zurücksetzung " + new Date(w.reset * 1000).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" }))
             }
-            if (!windows.length) el(box, "p", "Der Anbieter meldet derzeit kein Nutzungslimit.")
-            if (a.tokens != null) el(box, "small", a.tokens.toLocaleString("de-DE") + " Token in Agentix seit dem Start, inkl. Cache")
+            if (claude) {
+                if (a && !a.error && limits.some(w => !w.blocked && !Number.isFinite(w.percent)))
+                    el(box, "p", "Claude meldet nicht bei jeder Antwort beide Werte. Den aktuellen Stand findest du direkt bei Claude.")
+                if (a?.tokens != null) el(box, "small", a.tokens.toLocaleString("de-DE") + " Token seit dem Start von Agentix, inkl. Cache")
+                btn(box, "Bei Claude prüfen ↗", () => send({ openClaudeUsage: true }), "usage-link")
+            } else if (a && !a.error && !windows.length) el(box, "p", "Codex hat noch keine Verbrauchsdaten gemeldet.")
         }
-        el(root, "small", "Die verbundenen CLI-Konten gelten für alle lokalen Profile.")
+        el(root, "small", "Die Konten gelten für alle lokalen Profile. Claude zeigt die zuletzt in Agentix gemeldeten Werte.")
     }
     function saveBook() {
         send({ book })
     }
     function draw() {
         root.replaceChildren()
+        root.classList.add("settings")
         let tabs = row(root)
+        tabs.classList.add("settings-tabs")
         for (const name of ["Profil", "Integrationen", "Nutzung"])
             btn(
                 tabs,
@@ -1003,8 +1012,13 @@ function settings() {
         if (tab === "Nutzung") return usage()
         const c = card(root),
             current = book.profiles[book.active]
-        el(c, "small", "AKTIVES PROFIL")
+        c.className = "profile-card"
         const line = row(c)
+        line.classList.add("profile-head")
+        el(line, "span", current.name.split(/\s+/).slice(0, 2).map(s => Array.from(s)[0]).join("").toUpperCase(), "avatar")
+        const info = el(line, "div", null, "identity")
+        el(info, "small", "Aktives Profil")
+        el(info, "strong", current.name)
         select(
             line,
             book.profiles.map((p, i) => ({ label: p.name, value: i })),
@@ -1014,19 +1028,22 @@ function settings() {
                 saveBook()
                 draw()
             }
-        )
+        ).setAttribute("aria-label", "Profil wechseln")
         if (tab === "Profil") {
-            el(c, "h2", "Profil bearbeiten")
-            let name = field(c, current.name, () => {})
+            el(c, "h2", "Anzeigename")
+            const edit = row(c)
+            let name = field(edit, current.name, () => {})
+            name.setAttribute("aria-label", "Anzeigename")
             name.maxLength = 60
             btn(
-                c,
+                edit,
                 "Speichern",
                 () => {
                     if (!name.value.trim()) return
                     current.name = name.value.trim()
                     saveBook()
                     draw()
+                    toast("Profil aktualisiert")
                 },
                 "primary"
             )
@@ -1039,23 +1056,29 @@ function settings() {
                         saveBook()
                         draw()
                     })
-                })
+                }, "danger")
             const box = card(root)
             el(box, "h2", "Neues Profil")
-            let n = field(box, "", () => {})
+            el(box, "p", "Trenne deine Verbindungen für verschiedene Projekte. Bestehende Canvases bleiben erhalten.")
+            const create = row(box)
+            let n = field(create, "", () => {})
+            n.setAttribute("aria-label", "Neuer Profilname")
             n.maxLength = 60
             n.placeholder = "z. B. Studio"
-            btn(box, "Profil anlegen", () => {
+            btn(create, "Profil anlegen", () => {
                 if (!n.value.trim() || book.profiles.length >= 20) return
                 book.active = book.profiles.push({ name: n.value.trim(), links: [] }) - 1
                 saveBook()
                 draw()
             })
-            el(box, "p", "Profile verwalten deine Verbindungen lokal. Bereits erstellte Canvas-Blöcke bleiben beim Wechsel erhalten.")
             return
         }
         el(c, "h2", "Verbindungen")
-        if (!current.links.length) el(c, "p", "Noch keine Integration in diesem Profil.")
+        if (!current.links.length) {
+            const empty = el(c, "div", null, "sources")
+            el(empty, "strong", "GitHub oder HTTPS · JSON")
+            el(empty, "p", "Verbinde eine öffentliche Datenquelle, um aktuelle Werte direkt auf deinem Canvas anzuzeigen.")
+        }
         function form(index) {
             let old = current.links[index],
                 m = popup(old ? "Verbindung bearbeiten" : "Neue Verbindung")
@@ -1124,6 +1147,7 @@ function settings() {
         }
         current.links.forEach((v, i) => {
             let item = card(c)
+            el(item, "small", v.url.startsWith("https://api.github.com/repos/") ? "GitHub" : "HTTPS · JSON")
             el(item, "strong", v.name)
             el(item, "p", v.url + " · " + v.path)
             let actions = row(item)
@@ -1136,7 +1160,7 @@ function settings() {
             })
         })
         if (current.links.length < 40) btn(c, "+ Integration", () => form(-1), "primary")
-        el(c, "p", "Auf dem Canvas den Abruf starten. Über einen skalaren JSON-Wert kannst du weitere Komponenten steuern.")
+        if (current.links.length) el(c, "p", "Starte den Datenabruf im verknüpften Canvas-Block.")
     }
     draw()
 }
