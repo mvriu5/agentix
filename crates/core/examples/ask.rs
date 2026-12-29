@@ -49,6 +49,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let run = agent::run(Request {
         provider,
         model,
+        effort: None,
         system: agentix_core::GUIDE.into(),
         prompt: format!("{}\n\n{}", canvas.describe(&[]), words[1..].join(" ")),
         session: session.clone(),

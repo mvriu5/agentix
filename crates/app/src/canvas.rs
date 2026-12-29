@@ -83,6 +83,7 @@ pub struct CanvasView {
     covered: Rc<Cell<f32>>,
     /// Scroll along with what the agent writes.
     follow: bool,
+    choice: Option<String>,
     pub(crate) map_open: bool,
     pub slide: Option<String>,
     saved: Option<Camera>,
@@ -129,6 +130,11 @@ impl CanvasView {
             cx.observe(&board, |_, _, cx| cx.notify()),
             cx.subscribe(&board, |view, _, event, _| match event {
                 BoardEvent::Sent => view.follow = true,
+                BoardEvent::Preview { .. } => {}
+                BoardEvent::Choice(ids) => {
+                    view.follow = false;
+                    view.choice = ids.first().cloned();
+                }
             }),
             cx.observe_window_bounds(window, |view, window, cx| {
                 view.camera.resize(view_size(window));
@@ -142,6 +148,7 @@ impl CanvasView {
             camera,
             covered,
             follow: busy,
+            choice: None,
             map_open: false,
             slide: None,
             saved: None,
@@ -370,7 +377,10 @@ impl CanvasView {
         let mut ids = Vec::new();
         if !single && let Some(group) = board.block(&id).and_then(|block| block.group.as_ref()) {
             for block in &board.canvas.blocks {
-                if block.id != id && block.group.as_ref() == Some(group) {
+                if board.slots.contains_key(&block.id)
+                    && block.id != id
+                    && block.group.as_ref() == Some(group)
+                {
                     ids.push(block.id.clone());
                 }
             }

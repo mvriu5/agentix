@@ -2,9 +2,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod board;
+mod browser;
 mod camera;
 mod canvas;
 mod composer;
+mod choices;
 #[cfg(debug_assertions)]
 mod debug;
 #[cfg(windows)]

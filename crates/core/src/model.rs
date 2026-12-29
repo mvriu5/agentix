@@ -19,6 +19,9 @@ pub enum Kind {
     Form,
     Variants,
     Live,
+    /// Click-to-load web content, always shown in the preview drawer.
+    #[serde(alias = "embed")]
+    Iframe,
     Kanban,
     Calendar,
     Timeline,
@@ -44,6 +47,7 @@ impl Kind {
             Kind::Form => "form",
             Kind::Variants => "variants",
             Kind::Live => "live",
+            Kind::Iframe => "iframe",
             Kind::Kanban => "kanban",
             Kind::Calendar => "calendar",
             Kind::Timeline => "timeline",
@@ -68,6 +72,7 @@ impl Kind {
             "form" | "controls" => Kind::Form,
             "variants" => Kind::Variants,
             "live" => Kind::Live,
+            "iframe" | "embed" => Kind::Iframe,
             "kanban" => Kind::Kanban,
             "calendar" => Kind::Calendar,
             "timeline" => Kind::Timeline,

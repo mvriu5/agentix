@@ -3,6 +3,8 @@
 mod calendar;
 mod chart;
 mod comparison;
+mod embed;
+pub use embed::preview_url;
 mod feeds;
 mod flowchart;
 pub mod form;
@@ -12,6 +14,7 @@ mod map;
 mod mindmap;
 mod scene;
 mod simulation;
+mod skeletons;
 mod timeline;
 mod widget;
 use agentix_core::expr;
@@ -25,20 +28,23 @@ pub mod theme;
 
 use agentix_core::model::{Block, Kind};
 use chart::{Chart, ChartView};
-use gpui::{
-    Animation, AnimationExt, AnyElement, Context, EventEmitter, IntoElement, Render, Window, div,
-    prelude::*, pulsating_between, px,
-};
+use gpui::{AnyElement, Context, EventEmitter, IntoElement, Render, Window, div, prelude::*, px};
 use image::ImageView;
 use markdown::Markdown;
 use serde_json::Value;
 use stats::Stats;
-use std::{path::PathBuf, time::Duration};
+use std::path::PathBuf;
+use skeletons::skeleton;
 use svg::SvgView;
 
 pub enum BlockEvent {
+    Highlight(Vec<String>),
     /// The user changed the block itself, for example with a slider. The new body.
     Edited(String),
+    /// An ordinary web link was clicked.
+    Preview(String),
+    /// The user requested a sandboxed iframe in the preview drawer.
+    Embed(String),
     /// The content changed its size by itself, for example a loaded image.
     Resized,
 }
@@ -310,23 +316,6 @@ fn background<T: Send + 'static>(
     .detach();
 }
 
-/// Quiet grey area where content is about to appear.
-fn skeleton(height: f32, scale: f32) -> AnyElement {
-    div()
-        .w_full()
-        .h(px(height * scale))
-        .rounded(px(8. * scale))
-        .bg(theme::subtle())
-        .with_animation(
-            "skeleton",
-            Animation::new(Duration::from_secs(2))
-                .repeat()
-                .with_easing(pulsating_between(0.5, 1.)),
-            |el, opacity| el.opacity(opacity),
-        )
-        .into_any_element()
-}
-
 fn note(text: &str, scale: f32) -> AnyElement {
     div()
         .text_size(px(13. * scale))
@@ -343,14 +332,10 @@ impl Render for BlockView {
             note(problem, scale)
         } else {
             match &mut self.content {
-                Content::Empty => skeleton(
-                    match self.kind {
-                        Kind::Stats => 84.,
-                        Kind::Text => 24.,
-                        _ => 240.,
-                    },
-                    scale,
-                ),
+                Content::Empty => skeleton(self.kind, scale),
+                Content::Text(_) if self.streaming && self.body.trim().is_empty() => {
+                    skeleton(Kind::Text, scale)
+                }
                 Content::Text(text) => text.render(scale, window, cx),
                 Content::Chart(chart) => chart.render(scale, window, cx),
                 Content::Stats(stats) => stats.render(scale),
@@ -362,6 +347,7 @@ impl Render for BlockView {
                     Kind::Form => form::render(json, scale, window, cx),
                     Kind::Variants => feeds::variants(json, scale, cx),
                     Kind::Live => feeds::render(json, &self.raw, &self.feed, scale, cx),
+                    Kind::Iframe => embed::render(json, &self.raw, self.streaming, scale, cx),
                     Kind::Kanban => kanban::render(json, scale, window, cx),
                     Kind::Calendar => calendar::render(json, scale, window, cx),
                     Kind::Timeline => timeline::render(json, scale, window, cx),

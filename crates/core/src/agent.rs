@@ -14,6 +14,7 @@ use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::ChildStdout;
 use std::sync::Arc;
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
@@ -42,6 +43,8 @@ pub struct Request {
     pub provider: Provider,
     /// `None` uses the CLI's own default.
     pub model: Option<String>,
+    /// Omit the override to respect the agent's own configuration.
+    pub effort: Option<String>,
     pub system: String,
     pub prompt: String,
     /// Session to continue, from an earlier `Event::Session`.
@@ -57,6 +60,8 @@ pub enum Event {
     Text(String),
     /// Short German status, such as "Sucht im Web".
     Activity(String),
+    /// The provider confirmed the oldest outstanding follow-up.
+    Steered,
     Done,
     /// German message for the user. Nothing follows.
     Failed(String),
@@ -65,7 +70,43 @@ pub enum Event {
 /// Dropping it stops the agent and everything it started.
 pub struct Run {
     pub events: async_channel::Receiver<Event>,
+    input: mpsc::Sender<Input>,
     _stop: Stop,
+}
+
+impl Run {
+    /// Nonblocking. A successful enqueue still needs an Event::Steered receipt.
+    pub fn steer(&self, prompt: String) -> bool {
+        self.input.send(Input::Follow(prompt)).is_ok()
+    }
+}
+
+enum Input {
+    Follow(String),
+    Output(Value),
+    Closed,
+}
+
+/// Multiplex user input with stdout, so a quiet model cannot delay a follow-up.
+struct Inbox {
+    sender: mpsc::Sender<Input>,
+    receiver: mpsc::Receiver<Input>,
+    /// Keep input received during startup even when resuming requires a retry.
+    waiting: std::collections::VecDeque<String>,
+}
+
+impl Inbox {
+    fn read(&self, pipe: Option<ChildStdout>) {
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            for value in lines(pipe) {
+                if sender.send(Input::Output(value)).is_err() {
+                    return;
+                }
+            }
+            let _ = sender.send(Input::Closed);
+        });
+    }
 }
 
 /// Its own type, so that `events` can be moved out of a `Run`.
@@ -79,6 +120,13 @@ impl Drop for Stop {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct Model {
+    pub id: String,
+    pub name: String,
+    pub efforts: Vec<String>,
+}
+
 impl Provider {
     pub const ALL: [Provider; 2] = [Provider::Claude, Provider::Codex];
 
@@ -90,25 +138,42 @@ impl Provider {
     }
 
     /// Model ids to offer, with their display names.
-    pub fn models(self) -> Vec<(String, String)> {
+    pub fn models(self) -> Vec<Model> {
         match self {
             // Aliases for the newest model of each size.
             Provider::Claude => [("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")]
-                .map(|(id, name)| (id.to_owned(), name.to_owned()))
+                .map(|(id, name)| Model {
+                    id: id.into(),
+                    name: name.into(),
+                    efforts: self.default_efforts(),
+                })
                 .to_vec(),
             Provider::Codex => codex_models().unwrap_or_default(),
         }
     }
+
+    pub fn default_efforts(self) -> Vec<String> {
+        let steps: &[&str] = match self {
+            Provider::Claude => &["low", "medium", "high", "xhigh", "max"],
+            // With no explicit model, avoid assuming the most expensive tiers.
+            Provider::Codex => &["low", "medium", "high"],
+        };
+        steps.iter().map(|s| (*s).into()).collect()
+    }
 }
 
 /// The list Codex keeps for its own model menu.
-fn codex_models() -> Option<Vec<(String, String)>> {
+fn codex_models() -> Option<Vec<Model>> {
     let folder = std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
         .or_else(|| Some(dirs::home_dir()?.join(".codex")))?;
     let cache: Value =
         serde_json::from_str(&std::fs::read_to_string(folder.join("models_cache.json")).ok()?)
             .ok()?;
+    models_from_cache(&cache)
+}
+
+fn models_from_cache(cache: &Value) -> Option<Vec<Model>> {
     let mut models: Vec<_> = cache["models"]
         .as_array()?
         .iter()
@@ -117,12 +182,37 @@ fn codex_models() -> Option<Vec<(String, String)>> {
     models.sort_by_key(|model| model["priority"].as_u64().unwrap_or(u64::MAX));
     let entry = |model: &&Value| {
         let id = model["slug"].as_str().filter(|id| !id.is_empty())?;
-        Some((
-            id.to_owned(),
-            model["display_name"].as_str().unwrap_or(id).to_owned(),
-        ))
+        let mut efforts = Vec::new();
+        if let Some(levels) = model["supported_reasoning_levels"].as_array() {
+            for level in levels {
+                if let Some(effort) = level["effort"].as_str()
+                    && !effort.is_empty()
+                    && !efforts.iter().any(|e| e == effort)
+                {
+                    efforts.push(effort.to_owned());
+                }
+            }
+        }
+        Some(Model {
+            id: id.to_owned(),
+            name: model["display_name"].as_str().unwrap_or(id).to_owned(),
+            efforts,
+        })
     };
     Some(models.iter().filter_map(entry).take(6).collect())
+}
+
+#[test]
+fn effort_choices_follow_model_capabilities() {
+    let models = models_from_cache(&serde_json::json!({"models":[
+        {"visibility":"list","slug":"basic","supported_reasoning_levels":[]},
+        {"visibility":"list","slug":"pro","supported_reasoning_levels":[
+            {"effort":"high"},{"effort":"high"},{"effort":"ultra"}
+        ]}
+    ]}))
+    .unwrap();
+    assert!(models[0].efforts.is_empty());
+    assert_eq!(models[1].efforts, ["high", "ultra"]);
 }
 
 /// How long a CLI may take to save its session after the reply is complete.
@@ -140,6 +230,12 @@ enum Failure {
 /// Returns at once, the work happens on its own thread.
 pub fn run(mut request: Request) -> Run {
     let (sender, events) = async_channel::unbounded();
+    let (input, receiver) = mpsc::channel();
+    let mut inbox = Inbox {
+        waiting: Default::default(),
+        sender: input.clone(),
+        receiver,
+    };
     let mut out = Output::new(sender);
     let tree = match Tree::new() {
         Ok(tree) => Arc::new(tree),
@@ -147,6 +243,7 @@ pub fn run(mut request: Request) -> Run {
             out.send(Event::Failed(request.provider.start_failed(&error)));
             return Run {
                 events,
+                input,
                 _stop: Stop(None),
             };
         }
@@ -165,13 +262,13 @@ pub fn run(mut request: Request) -> Run {
             Provider::Claude => claude::run,
             Provider::Codex => codex::run,
         };
-        let mut result = start(&request, &tree, &mut out);
+        let mut result = start(&request, &tree, &mut out, &mut inbox);
         // The canvas is part of the prompt, so a new session can carry on.
         if matches!(result, Err(Failure::SessionGone))
             && request.session.take().is_some()
             && !tree.stopped()
         {
-            result = start(&request, &tree, &mut out);
+            result = start(&request, &tree, &mut out, &mut inbox);
         }
         if let Err(failure) = result
             && !tree.stopped()
@@ -184,6 +281,7 @@ pub fn run(mut request: Request) -> Run {
     });
     Run {
         events,
+        input,
         _stop: stop,
     }
 }

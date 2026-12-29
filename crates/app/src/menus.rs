@@ -34,7 +34,7 @@ impl Shell {
     }
 
     /// Menus lie above a layer that catches the click which closes them.
-    pub fn menu_layer(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+    pub fn menu_layer(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let menu = match &self.menu {
             Menu::None => return None,
             Menu::Canvases(menu) => self.canvases(menu, window, cx),

@@ -22,6 +22,15 @@ pub fn icon(name: &'static str, size: f32, color: Hsla) -> Svg {
         .text_color(color)
 }
 
+pub fn provider_icon(provider: agentix_core::agent::Provider, size: f32) -> Svg {
+    use agentix_core::agent::Provider;
+    let (path, color) = match provider {
+        Provider::Claude => ("brand-claude", 0xd56b47),
+        Provider::Codex => ("brand-codex", 0x2563cf),
+    };
+    icon(path, size, gpui::rgb(color).into())
+}
+
 /// Mouse, keyboard and focus behaviour of a button without a look of its own.
 pub fn button(id: impl Into<ElementId>) -> Stateful<Div> {
     div()

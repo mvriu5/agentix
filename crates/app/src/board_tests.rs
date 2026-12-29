@@ -52,7 +52,9 @@ impl Setup {
 }
 
 fn block(id: &str, body: &str) -> Event {
-    Event::Text(format!("<block id=\"{id}\" type=\"text\">\n{body}\n</block>\n"))
+    Event::Text(format!(
+        "<block id=\"{id}\" type=\"text\">\n{body}\n</block>\n"
+    ))
 }
 
 #[gpui::test]
@@ -90,7 +92,9 @@ Gesamt {{total.items.0.value}}
         assert!(!b.busy());
     });
     t.board.update(cx, Board::undo);
-    t.board.read_with(cx, |b, _| assert!(resolve(&b.canvas)[2].body.contains("900")));
+    t.board.read_with(cx, |b, _| {
+        assert!(resolve(&b.canvas)[2].body.contains("900"))
+    });
     t.board.update(cx, Board::redo);
     t.board.update(cx, |b, _| b.flush());
     let saved = t.store.load("1").unwrap();
@@ -103,8 +107,14 @@ fn only_new_blocks_capture_the_viewport(cx: &mut TestAppContext) {
     let t = setup(cx);
     let agent = t.reply("Los", cx);
     t.say(&agent, block("a", "eins"), cx);
-    let space = Space { left: 400., top: 0., right: 2400., bottom: 900. };
-    t.board.read_with(cx, |board, _| board.viewport.set(Some(space)));
+    let space = Space {
+        left: 400.,
+        top: 0.,
+        right: 2400.,
+        bottom: 900.,
+    };
+    t.board
+        .read_with(cx, |board, _| board.viewport.set(Some(space)));
     t.say(&agent, block("a", "edit"), cx);
     t.say(&agent, block("b", "neu"), cx);
     t.say(&agent, Event::Done, cx);
@@ -135,7 +145,8 @@ fn a_reply_becomes_one_undo_step(cx: &mut TestAppContext) {
 
     t.board.update(cx, Board::undo);
     assert!(t.bodies(cx).is_empty());
-    t.board.read_with(cx, |board, _| assert!(board.slots.is_empty()));
+    t.board
+        .read_with(cx, |board, _| assert!(board.slots.is_empty()));
     t.board.update(cx, Board::redo);
     assert_eq!(t.bodies(cx), ["drei", "zwei"]);
 }
@@ -169,10 +180,49 @@ fn undo_without_a_written_word_only_stops(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn live_followups_keep_the_turn_and_only_recover_unconfirmed_messages(cx: &mut TestAppContext) {
+    let t = setup(cx);
+    let agent = t.reply("Start", cx);
+    let (sender, receiver) = async_channel::unbounded();
+    t.say(&agent, block("a", "first"), cx);
+    t.board.update(cx, |board, cx| {
+        board.reply.as_mut().unwrap().source.test_input = Some(sender);
+        board.select("a", false, cx);
+        board.send("A".into(), cx);
+        board.send("B".into(), cx);
+        assert!(board.queue.is_empty());
+        assert_eq!(board.turn, 1);
+    });
+    let first = receiver.try_recv().unwrap();
+    assert!(first.contains(r#"["a"]"#) && first.ends_with("A"));
+    assert!(receiver.try_recv().unwrap().ends_with("B"));
+    t.say(&agent, Event::Steered, cx);
+    t.say(&agent, block("b", "second"), cx);
+    assert_eq!(t.bodies(cx), ["first", "second"]);
+    t.say(&agent, Event::Failed("offline".into()), cx);
+    t.board.read_with(cx, |board, _| {
+        assert_eq!(board.queue.len(), 1);
+        assert_eq!(board.queue[0].text, "B");
+        assert!(
+            board
+                .failure
+                .as_ref()
+                .unwrap()
+                .message
+                .as_ref()
+                .unwrap()
+                .text
+                .ends_with("A")
+        );
+    });
+}
+
+#[gpui::test]
 fn a_lost_agent_is_an_error_that_can_be_retried(cx: &mut TestAppContext) {
     let t = setup(cx);
     let agent = t.reply("Los", cx);
-    t.board.update(cx, |board, cx| board.send("Danach".into(), cx));
+    t.board
+        .update(cx, |board, cx| board.send("Danach".into(), cx));
     drop(agent);
     cx.run_until_parked();
     t.board.read_with(cx, |board, _| {
@@ -208,7 +258,10 @@ fn deleting_and_moving_can_be_undone(cx: &mut TestAppContext) {
 fn changes_are_saved_after_a_moment_or_on_flush(cx: &mut TestAppContext) {
     let t = setup(cx);
     t.board.update(cx, |board, _| board.flush());
-    assert!(t.store.load("1").is_none(), "an unused canvas leaves no file");
+    assert!(
+        t.store.load("1").is_none(),
+        "an unused canvas leaves no file"
+    );
 
     let agent = t.reply("Los", cx);
     t.say(&agent, block("a", "eins"), cx);

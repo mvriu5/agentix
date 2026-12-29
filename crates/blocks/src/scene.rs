@@ -1,5 +1,6 @@
 //! Native perspective scene and playback controls shared with simulations.
 mod geometry;
+mod raster;
 
 use crate::{
     BlockView,
@@ -11,10 +12,13 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Window, canvas, div, prelude::*, px,
 };
 use serde_json::{Value, json};
-use std::time::Instant;
+use std::{cell::RefCell, rc::Rc, time::Instant};
+
+const MAX_OBJECTS: usize = 48;
 
 #[derive(Default)]
 pub(crate) struct Playback {
+    cache: Rc<RefCell<Option<geometry::Cached>>>,
     elapsed: f32,
     last: Option<Instant>,
     drag: Option<(Point<Pixels>, Xy)>,
@@ -114,8 +118,8 @@ pub(super) fn render(
     );
     let spinning = !list
         .iter()
-        .take(16)
-        .any(|o| o["orbit"].as_f64().unwrap_or(0.) > 0.);
+        .take(MAX_OBJECTS)
+        .any(|o| o["orbit"].as_f64().unwrap_or(0.) > 0. || o["spin"].as_f64().unwrap_or(0.) != 0.);
     let mut angles = playback.drag.map(|(_, a)| a).unwrap_or(fixed);
     if spinning {
         angles.0 += (time * 12.) % 360.;
@@ -123,10 +127,20 @@ pub(super) fn render(
     let zoom = number(&json["zoom"], 1., 0.4, 3.);
     let objects: Vec<_> = list
         .iter()
-        .take(16)
+        .take(MAX_OBJECTS)
         .enumerate()
         .map(|(i, o)| geometry::Object::parse(o, time, i == 0))
         .collect();
+    let ortho = json["orthographic"].as_bool().unwrap_or(false);
+    let wire = json["wireframe"].as_bool().unwrap_or(false);
+    let scene = geometry::Scene {
+        objects,
+        angles,
+        zoom,
+        ortho,
+        wire,
+    };
+    let cache = playback.cache.clone();
     let dragging = playback.drag.is_some();
     let view = cx.entity();
     let plot = canvas(
@@ -196,13 +210,11 @@ pub(super) fn render(
                 window,
                 cx,
             };
-            geometry::paint(
+            scene.paint(
                 &mut pen,
                 bounds.size.width.into(),
                 bounds.size.height.into(),
-                &objects,
-                angles,
-                zoom,
+                &mut cache.borrow_mut(),
             );
         },
     )
@@ -220,6 +232,49 @@ pub(super) fn render(
         .child(button("in", "+", scale, cx, move |view, cx| {
             view.edit("/zoom", json!((zoom * 1.2).min(3.)), cx)
         }))
+        .child(button("fit", "Einpassen", scale, cx, |v, cx| {
+            v.edit("/zoom", json!(1.), cx)
+        }))
+        .child(button(
+            "view",
+            match fixed {
+                (0., 0.) => "Von oben",
+                (0., 89.) => "Schräg",
+                _ => "Frontal",
+            },
+            scale,
+            cx,
+            move |v, cx| {
+                let (yaw, pitch) = match fixed {
+                    (0., 0.) => (0, 89),
+                    (0., 89.) => (25, 18),
+                    _ => (0, 0),
+                };
+                if spinning {
+                    v.playback.elapsed = 0.;
+                    v.playback.last = None;
+                    if playing {
+                        v.edit("/playing", json!(false), cx);
+                    }
+                }
+                v.edit("/camera", json!({"yaw":yaw,"pitch":pitch}), cx);
+                cx.notify();
+            },
+        ))
+        .child(button(
+            "projection",
+            if ortho { "Perspektive" } else { "Parallel" },
+            scale,
+            cx,
+            move |v, cx| v.edit("/orthographic", json!(!ortho), cx),
+        ))
+        .child(button(
+            "mesh",
+            if wire { "Glatt" } else { "Gitternetz" },
+            scale,
+            cx,
+            move |v, cx| v.edit("/wireframe", json!(!wire), cx),
+        ))
         .child(crate::note("Ziehen zum Drehen", scale));
     div()
         .flex()

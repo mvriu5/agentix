@@ -68,6 +68,10 @@ fn page(name: &str) -> Vec<(Block, bool)> {
     let logo = r##"<svg viewBox="0 0 760 240"><g font-family="Geist"><rect x="10" y="80" width="180" height="72" rx="10" fill="none" stroke="#e5e7eb" stroke-width="1.5"/><text x="100" y="112" font-size="15" font-weight="600" text-anchor="middle" fill="#111827">Anfrage</text><text x="100" y="134" font-size="13" text-anchor="middle" fill="#6b7280">vom Nutzer</text><path d="M190 116 H280" stroke="#2a78d6" stroke-width="1.5"/><path d="M272 110 L280 116 L272 122" fill="none" stroke="#2a78d6" stroke-width="1.5"/><rect x="290" y="80" width="180" height="72" rx="10" fill="#2a78d6"/><text x="380" y="121" font-size="15" font-weight="500" text-anchor="middle" fill="#ffffff">Agent & Werkzeuge</text><path d="M470 116 H560" stroke="#2a78d6" stroke-width="1.5"/><path d="M552 110 L560 116 L552 122" fill="none" stroke="#2a78d6" stroke-width="1.5"/><circle cx="640" cy="116" r="60" fill="none" stroke="#e5e7eb" stroke-width="1.5"/><text x="640" y="121" font-size="15" text-anchor="middle" fill="#111827">Fläche → ✓</text><text x="10" y="220" font-family="Geist Mono" font-size="13" fill="#6b7280">block.kind = svg</text></g></svg>"##;
     match name {
         "text" => vec![(block(Kind::Text, TEXT), false)],
+        "iframe" => vec![
+            (block(Kind::Iframe, r#"{"src":"https://example.org/embed","label":"Interaktive Demo","description":"Zeitleiste erkunden"}"#), true),
+            (block(Kind::Text, "[Im Browser ansehen](https://example.org/)"), true),
+        ],
         "tables" => vec![(block(Kind::Text, TABLES), false)],
         "live" => ["Ein **halb fer", "| Stadt | Einw", "| Stadt | Einwohner |\n|---|---|\n| Berlin | 3.700.000 |\n| Ham", "Siehe [die Quelle](https://exam", "- eins\n- zwei\n-", "```rust\nfn main() {"]
             .into_iter()
@@ -246,7 +250,10 @@ fn main() {
                         let view = cx.new(|cx| BlockView::new(&block, base.clone(), cx));
                         view.update(cx, |view, cx| view.set_scale(scale, cx));
                         cx.subscribe(&view, |_, _, event: &BlockEvent, _| match event {
+                            BlockEvent::Highlight(_) => {},
                             BlockEvent::Edited(body) => println!("edited {body}"),
+                            BlockEvent::Preview(url) => println!("preview {url}"),
+                            BlockEvent::Embed(url) => println!("embed {url}"),
                             BlockEvent::Resized => println!("resized"),
                         })
                         .detach();

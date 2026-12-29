@@ -43,6 +43,20 @@ fn read(text: &str) -> Canvas {
     read_onto(&Canvas::default(), text)
 }
 
+#[test]
+fn iframe_and_embed_stream_as_one_persisted_json_kind() {
+    for kind in ["iframe", "embed"] {
+        let canvas = read(&format!(
+            "<block id=\"demo\" type=\"{kind}\">\n{{\"src\":\"https://example.org/embed\"}}\n</block>\n"
+        ));
+        let block = &canvas.blocks[0];
+        assert_eq!(block.kind, Kind::Iframe);
+        assert!(block.kind.is_json());
+        assert_eq!(block.kind.as_str(), "iframe");
+        assert_eq!(serde_json::to_value(block.kind).unwrap(), "iframe");
+    }
+}
+
 fn bodies(canvas: &Canvas) -> Vec<(&str, &str)> {
     canvas
         .blocks

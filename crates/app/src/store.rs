@@ -66,6 +66,8 @@ pub struct Settings {
     pub provider: Provider,
     /// Providers without an entry use the CLI's own default.
     pub models: HashMap<Provider, String>,
+    /// Remember the override per provider and model. The empty key means the CLI default.
+    pub efforts: HashMap<Provider, HashMap<String, String>>,
     /// Folder the agent may read, if the user chose one.
     pub folder: Option<PathBuf>,
     pub last: Option<String>,

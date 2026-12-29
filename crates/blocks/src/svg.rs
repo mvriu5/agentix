@@ -146,7 +146,7 @@ impl SvgView {
             return note("Die Zeichnung ist nicht lesbar.", scale);
         }
         let Some(shown) = &self.shown else {
-            return skeleton(240., scale);
+            return skeleton(crate::Kind::Svg, scale);
         };
         let natural = shown.tree.size();
         let ratio = natural.width() / natural.height();

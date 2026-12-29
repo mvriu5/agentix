@@ -317,3 +317,35 @@ fn variant_selection_updates_bound_text_and_undo(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("ctrl-z");
     assert!(t.board(cx, |b| b.block("plan").unwrap().body.contains("null")));
 }
+
+#[gpui::test]
+fn choose_a_design_hides_the_picker_and_only_the_losing_blocks(cx: &mut TestAppContext) {
+    let picker=Block{id:"pick".into(),kind:agentix_core::model::Kind::Variants,width:Width::Full,body:r#"{"options":[{"label":"A","value":"a","blocks":["a1","a2","common"]},{"label":"B","value":"b","blocks":["b1","common"]}],"selected":null}"#.into(),..Default::default()};
+    let mut blocks = vec![picker];
+    for name in ["a1", "a2", "b1", "common", "unrelated"] {
+        blocks.push(Block {
+            id: name.into(),
+            body: name.into(),
+            ..Default::default()
+        });
+    }
+    let (t, cx) = open_blocks(cx, blocks);
+    cx.simulate_mouse_move(at(830., 42.), None, Modifiers::none());
+    assert!(t.board(cx, |b| b.highlighted.contains(&"b1".to_string())));
+    cx.simulate_click(at(830., 42.), Modifiers::none());
+    cx.run_until_parked();
+    let shown = |cx: &mut VisualTestContext| {
+        t.board(cx, |b| {
+            let mut ids = b.slots.keys().cloned().collect::<Vec<_>>();
+            ids.sort();
+            ids
+        })
+    };
+    assert_eq!(shown(cx), ["b1", "common", "unrelated"]);
+    assert!(t.board(cx, |b| !b.frames.borrow().contains_key("pick")
+        && b.highlighted.is_empty()));
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(shown(cx).len(), 6);
+    cx.simulate_keystrokes("ctrl-shift-z");
+    assert_eq!(shown(cx), ["b1", "common", "unrelated"]);
+}

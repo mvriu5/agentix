@@ -1,7 +1,8 @@
 use super::output::Output;
 use super::process::{Tree, drain};
-use super::{End, Event, Failure, GRACE, Provider, Request, lines};
+use super::{End, Event, Failure, GRACE, Inbox, Input, Provider, Request};
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
 use std::path::PathBuf;
@@ -9,7 +10,12 @@ use std::{env, fs, io};
 
 const ME: Provider = Provider::Claude;
 
-pub fn run(request: &Request, tree: &Tree, out: &mut Output) -> Result<(), Failure> {
+pub(super) fn run(
+    request: &Request,
+    tree: &Tree,
+    out: &mut Output,
+    inbox: &mut Inbox,
+) -> Result<(), Failure> {
     let system = system_file(&request.system).map_err(|_| {
         Failure::Other("Agentix kann keine Dateien im Cache-Ordner anlegen.".into())
     })?;
@@ -25,6 +31,7 @@ pub fn run(request: &Request, tree: &Tree, out: &mut Output) -> Result<(), Failu
         "stream-json",
         "--verbose",
         "--include-partial-messages",
+        "--replay-user-messages",
     ]);
     command.args([
         "--setting-sources",
@@ -45,6 +52,9 @@ pub fn run(request: &Request, tree: &Tree, out: &mut Output) -> Result<(), Failu
     if let Some(model) = &request.model {
         command.args(["--model", model]);
     }
+    if let Some(effort) = &request.effort {
+        command.args(["--effort", effort]);
+    }
     if let Some(session) = &request.session {
         command.args(["--resume", session]);
     }
@@ -53,21 +63,56 @@ pub fn run(request: &Request, tree: &Tree, out: &mut Output) -> Result<(), Failu
         .spawn(&mut command)
         .map_err(|error| Failure::Other(ME.start_failed(&error)))?;
     let errors = child.stderr.take().map(drain);
-    // Closing the input tells Claude to exit after this one message. A failed
-    // write means it already exited, which its output explains better.
-    if let Some(mut input) = child.stdin.take() {
-        let message = json!({"type":"user","message":{"role":"user","content":[{"type":"text","text":request.prompt}]}});
-        let _ = writeln!(input, "{message}");
+    inbox.read(child.stdout.take());
+    let mut pipe = child.stdin.take();
+    if let Some(input) = pipe.as_mut() {
+        let _ = write_prompt(input, &request.prompt);
     }
-
     let mut session = None;
     let mut end = None;
-    for value in lines(child.stdout.take()) {
-        end = read(&value, &mut session, out);
-        if end.is_some() {
-            break;
+    let mut sent = false;
+    let mut pending = VecDeque::new();
+    let mut closed = false;
+    while let Ok(input) = inbox.receiver.recv() {
+        match input {
+            Input::Closed => {
+                closed = true;
+                break;
+            }
+            Input::Follow(text) => inbox.waiting.push_back(text),
+            Input::Output(value) => {
+                if let Some(text) = echoed(&value)
+                    && pending.front().is_some_and(|p: &String| p == text)
+                {
+                    pending.pop_front();
+                    out.send(Event::Steered);
+                }
+                if let Some(result) = read(&value, &mut session, out) {
+                    let done = result.is_err() || !sent;
+                    end = Some(result);
+                    // A follow-up may produce its own response after this result.
+                    // EOF asks Claude to drain all input before exiting.
+                    drop(pipe.take());
+                    if done {
+                        break;
+                    }
+                }
+            }
+        }
+        if session.is_some()
+            && let Some(input) = pipe.as_mut()
+        {
+            while let Some(text) = inbox.waiting.pop_front() {
+                if write_prompt(input, &text).is_err() {
+                    drop(pipe.take());
+                    break;
+                }
+                sent = true;
+                pending.push_back(text);
+            }
         }
     }
+    drop(pipe);
     if let Some(Ok(())) = end {
         tree.finish();
         out.send(Event::Done);
@@ -83,12 +128,43 @@ pub fn run(request: &Request, tree: &Tree, out: &mut Output) -> Result<(), Failu
         Some(Err(raw)) => raw + "\n" + &errors,
         _ => errors,
     };
-    if raw.to_ascii_lowercase().contains("no conversation found") {
+    if !sent && raw.to_ascii_lowercase().contains("no conversation found") {
+        // The retry reuses this inbox. Consume the old reader's EOF first.
+        if !closed {
+            while let Ok(input) = inbox.receiver.recv() {
+                match input {
+                    Input::Follow(text) => inbox.waiting.push_back(text),
+                    Input::Closed => break,
+                    Input::Output(_) => {}
+                }
+            }
+        }
         return Err(Failure::SessionGone);
     }
     Err(Failure::Other(
         ME.explain(&raw).unwrap_or_else(|| ME.unknown_error()),
     ))
+}
+
+fn write_prompt(input: &mut impl Write, text: &str) -> io::Result<()> {
+    let message =
+        json!({"type":"user","message":{"role":"user","content":[{"type":"text","text":text}]}});
+    writeln!(input, "{message}")?;
+    input.flush()
+}
+
+fn echoed(value: &Value) -> Option<&str> {
+    if value["type"] != "user" || !value["parent_tool_use_id"].is_null() {
+        return None;
+    }
+    let content = &value["message"]["content"];
+    if let Some(text) = content.as_str() {
+        return Some(text);
+    }
+    let [part] = content.as_array()?.as_slice() else {
+        return None;
+    };
+    part["text"].as_str()
 }
 
 /// A file, because the command line is limited to 32k characters on Windows.
@@ -183,6 +259,26 @@ fn read(value: &Value, session: &mut Option<String>, out: &mut Output) -> Option
 mod tests {
     use super::super::tests::events;
     use super::*;
+
+    #[test]
+    fn only_a_top_level_prompt_echo_can_confirm_delivery() {
+        let mut bytes = Vec::new();
+        write_prompt(&mut bytes, "Ergänzung\nZeile 2").unwrap();
+        let mut message: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(echoed(&message), Some("Ergänzung\nZeile 2"));
+        message["parent_tool_use_id"] = json!("t");
+        assert_eq!(echoed(&message), None);
+        assert_eq!(
+            echoed(&json!({"type":"user","message":{"content":"hi"}})),
+            Some("hi")
+        );
+        assert_eq!(
+            echoed(
+                &json!({"type":"user","message":{"content":[{"type":"tool_result","content":"hi"}]}})
+            ),
+            None
+        );
+    }
 
     fn replay(sample: &str) -> (Vec<Event>, Option<End>) {
         let mut session = None;

@@ -51,11 +51,18 @@ struct Reply {
     parser: Parser,
     provider: Provider,
     message: Message,
-    _source: Source,
+    source: Source,
+    /// Retain the original message and selection until the agent confirms delivery.
+    pending: VecDeque<Message>,
     _task: Task<()>,
 }
 
 pub enum BoardEvent {
+    Choice(Vec<String>),
+    Preview {
+        url: String,
+        embed: bool,
+    },
     /// A message went out: follow what the agent writes.
     Sent,
 }
@@ -67,6 +74,8 @@ pub struct Board {
     pub viewport: std::cell::Cell<Option<Space>>,
     pub frames: std::cell::RefCell<HashMap<String, Space>>,
     pub slots: HashMap<String, Slot>,
+    hidden: HashSet<String>,
+    pub highlighted: Vec<String>,
     pub selected: Vec<String>,
     pub queue: VecDeque<Message>,
     pub activity: Option<String>,
@@ -78,7 +87,7 @@ pub struct Board {
     history: History,
     last_input: Option<(String, Instant)>,
     reply: Option<Reply>,
-    turn: usize,
+    pub(crate) turn: usize,
     prefs: Entity<Prefs>,
     store: Arc<Store>,
     scale: f32,
@@ -105,6 +114,8 @@ impl Board {
             viewport: Default::default(),
             frames: Default::default(),
             slots: HashMap::new(),
+            hidden: Default::default(),
+            highlighted: vec![],
             selected: vec![],
             queue: VecDeque::new(),
             activity: None,
@@ -152,6 +163,9 @@ impl Board {
 
     fn sync(&mut self, block: &Block, raw: &str, cx: &mut Context<Self>) {
         let id = &block.id;
+        if self.hidden.contains(id) {
+            return;
+        }
         if let Some(slot) = self.slots.get_mut(id) {
             if slot
                 .view
@@ -172,6 +186,18 @@ impl Board {
         let id = id.to_owned();
         let key = id.clone();
         let events = cx.subscribe(&view, move |board, _, event, cx| {
+            if let BlockEvent::Preview(url) | BlockEvent::Embed(url) = event {
+                cx.emit(BoardEvent::Preview {
+                    url: url.clone(),
+                    embed: matches!(event, BlockEvent::Embed(_)),
+                });
+                return;
+            }
+            if let BlockEvent::Highlight(ids) = event {
+                board.highlighted = ids.clone();
+                cx.notify();
+                return;
+            }
             if let BlockEvent::Edited(body) = event {
                 board.change_value(&id, body, cx);
             }
@@ -209,7 +235,19 @@ impl Board {
             }
             self.last_input = Some((id.to_owned(), Instant::now()));
         }
+        let choice = self
+            .block(id)
+            .is_some_and(|b| b.kind == agentix_core::model::Kind::Variants);
+        if choice && self.busy() {
+            self.history.record(self.canvas.clone());
+        }
         body.clone_into(&mut self.block_mut(id).unwrap().body);
+        if choice {
+            self.highlighted.clear();
+            self.prune();
+            self.touched = None;
+            cx.emit(BoardEvent::Choice(crate::choices::chosen(body)));
+        }
         self.refresh(&[id.to_owned()], cx);
         self.save_soon(cx);
     }
@@ -221,13 +259,27 @@ impl Board {
         if self.canvas.blocks.iter().any(has_bindings) {
             for (i, block) in resolve(&self.canvas).iter().enumerate() {
                 let source = &self.canvas.blocks[i];
-                if has_bindings(source) || touched.contains(&source.id) {
+                if has_bindings(source)
+                    || touched.contains(&source.id)
+                    || !self.slots.contains_key(&source.id)
+                {
                     let raw = source.body.clone();
                     self.sync(block, &raw, cx);
                 }
             }
         } else {
-            for id in touched {
+            let missing: Vec<_> = self
+                .canvas
+                .blocks
+                .iter()
+                .filter(|b| {
+                    !self.hidden.contains(&b.id)
+                        && !self.slots.contains_key(&b.id)
+                        && !touched.contains(&b.id)
+                })
+                .map(|b| b.id.clone())
+                .collect();
+            for id in touched.iter().chain(&missing) {
                 if let Some(block) = self.block(id).cloned() {
                     self.sync(&block, &block.body, cx);
                 }
@@ -237,9 +289,19 @@ impl Board {
 
     /// Forgets views and selections of blocks that are gone.
     fn prune(&mut self) {
-        let ids: HashSet<_> = self.canvas.blocks.iter().map(|b| b.id.as_str()).collect();
+        self.hidden = crate::choices::hidden(&self.canvas);
+        let ids: HashSet<_> = self
+            .canvas
+            .blocks
+            .iter()
+            .filter(|b| !self.hidden.contains(&b.id))
+            .map(|b| b.id.as_str())
+            .collect();
         self.slots.retain(|id, _| ids.contains(id.as_str()));
         self.selected.retain(|id| ids.contains(id.as_str()));
+        self.frames
+            .borrow_mut()
+            .retain(|id, _| ids.contains(id.as_str()));
     }
 
     fn sync_all(&mut self, fade: bool, cx: &mut Context<Self>) {
@@ -261,8 +323,21 @@ impl Board {
             text,
             selected: std::mem::take(&mut self.selected),
         };
-        if self.busy() {
-            self.queue.push_back(message);
+        if let Some(reply) = &mut self.reply {
+            let prompt = format!(
+                "Follow-up to this turn. Continue the current work and incorporate this request. Selected block IDs: {}\n\n{}",
+                serde_json::json!(&message.selected),
+                message.text
+            );
+            if self.prefs.read(cx).settings.provider == reply.provider
+                && self.queue.is_empty()
+                && reply.source.steer(prompt)
+            {
+                reply.pending.push_back(message);
+                self.activity = Some("Übermittelt Nachricht".into());
+            } else {
+                self.queue.push_back(message);
+            }
             cx.notify();
         } else {
             self.start(message, cx);
@@ -289,6 +364,7 @@ impl Board {
         let request = Request {
             provider,
             model: prefs.model().cloned(),
+            effort: prefs.effort().map(str::to_owned),
             system: agentix_core::GUIDE.to_owned(),
             prompt: format!(
                 "{}\n\n{}",
@@ -351,7 +427,8 @@ impl Board {
             provider,
             message,
             before: self.canvas.blocks.iter().map(|b| b.id.clone()).collect(),
-            _source: source,
+            source,
+            pending: VecDeque::new(),
             _task: task,
         });
         cx.emit(BoardEvent::Sent);
@@ -369,12 +446,34 @@ impl Board {
                 self.save_soon(cx);
             }
             Event::Text(text) => {
+                if matches!(
+                    self.activity.as_deref(),
+                    Some("Nachricht übermittelt" | "Übermittelt Nachricht")
+                ) {
+                    self.activity = Some("Schreibt".into());
+                }
                 let ops = reply.parser.feed(&text);
                 self.apply(ops, cx);
             }
             Event::Activity(text) => self.activity = Some(text),
-            Event::Done => self.finish(cx),
+            Event::Steered => {
+                if let Some(sent) = reply.pending.pop_front() {
+                    reply.message.text.push_str("\n\n");
+                    reply.message.text.push_str(&sent.text);
+                    reply.message.selected.extend(sent.selected);
+                    self.activity = Some("Nachricht übermittelt".into());
+                }
+            }
+            Event::Done => {
+                // The end of a turn and a new send can cross. Only outstanding
+                // messages need a new turn, in their original order.
+                reply.pending.append(&mut self.queue);
+                self.queue = std::mem::take(&mut reply.pending);
+                self.finish(cx);
+            }
             Event::Failed(text) => {
+                reply.pending.append(&mut self.queue);
+                self.queue = std::mem::take(&mut reply.pending);
                 let message = Some(reply.message.clone());
                 self.end_reply(cx);
                 self.failure = Some(Failure { text, message });
@@ -406,7 +505,7 @@ impl Board {
         }
         self.prune();
         self.refresh(&touched, cx);
-        touched.retain(|id| self.block(id).is_some());
+        touched.retain(|id| self.slots.contains_key(id));
         let is_new = |id: &String| self.reply.as_ref().is_some_and(|r| !r.before.contains(id));
         if let Some(id) = touched.iter().rfind(|id| is_new(id)) {
             self.touched = Some(id.clone());

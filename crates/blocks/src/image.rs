@@ -98,7 +98,7 @@ impl ImageView {
     pub fn render(&self, scale: f32, cx: &mut Context<BlockView>) -> AnyElement {
         let s = move |v: f32| px(v * scale);
         let image = match &self.state {
-            State::Loading => return skeleton(240., scale),
+            State::Loading => return skeleton(crate::Kind::Image, scale),
             State::Failed(reason) => return self.failure(reason, scale, cx),
             State::Ready(image) => image,
         };
@@ -130,7 +130,7 @@ impl ImageView {
 
     fn failure(&self, reason: &str, scale: f32, cx: &mut Context<BlockView>) -> AnyElement {
         let s = move |v: f32| px(v * scale);
-        let link = is_web(&self.src).then(|| self.src.clone());
+        let link = crate::preview_url(&self.src, false);
         let action = move |id: &'static str| {
             div()
                 .id(id)
@@ -174,7 +174,9 @@ impl ImageView {
                                 .min_w_0()
                                 .truncate()
                                 .child(link.clone())
-                                .on_click(move |_, _, cx| cx.open_url(&link)),
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(BlockEvent::Preview(link.clone()));
+                                })),
                         ),
                         None => el.child(div().min_w_0().truncate().child(note(&self.src, scale))),
                     }),

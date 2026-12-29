@@ -6,7 +6,13 @@ impl Shell {
     fn slides(&self, cx: &Context<Self>) -> Vec<String> {
         let b = self.board.read(cx);
         let frames = b.frames.borrow();
-        let mut ids: Vec<_> = b.canvas.blocks.iter().map(|b| b.id.clone()).collect();
+        let mut ids: Vec<_> = b
+            .canvas
+            .blocks
+            .iter()
+            .filter(|b1| b.slots.contains_key(&b1.id))
+            .map(|b| b.id.clone())
+            .collect();
         ids.sort_by(|a, b| match (frames.get(a), frames.get(b)) {
             (Some(a), Some(b)) => a.top.total_cmp(&b.top).then(a.left.total_cmp(&b.left)),
             (None, Some(_)) => std::cmp::Ordering::Greater,
@@ -100,7 +106,7 @@ impl Shell {
             .items_start()
             .gap(px(8.));
         let b = self.board.read(cx);
-        if b.canvas.blocks.is_empty() {
+        if b.slots.is_empty() {
             return panel;
         }
         if self.tools {

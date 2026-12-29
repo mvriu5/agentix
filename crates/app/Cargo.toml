@@ -28,3 +28,7 @@ winresource = "0.1"
 tinyasr = "=0.1.0"
 cpal = "0.16"
 flate2 = "1"
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+wry = { version = "0.58.2", default-features = false }
+raw-window-handle = "0.6"

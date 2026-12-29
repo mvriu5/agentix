@@ -10,11 +10,21 @@ const NEXT_REPLY: &str = "\n=====\n";
 /// Dropping it ends the reply.
 pub struct Source {
     pub events: async_channel::Receiver<Event>,
-    _run: Option<Run>,
+    run: Option<Run>,
     _demo: Option<Task<()>>,
+    #[cfg(test)]
+    pub test_input: Option<async_channel::Sender<String>>,
 }
 
 impl Source {
+    pub fn steer(&self, prompt: String) -> bool {
+        #[cfg(test)]
+        if let Some(input) = &self.test_input {
+            return input.try_send(prompt).is_ok();
+        }
+        self.run.as_ref().is_some_and(|run| run.steer(prompt))
+    }
+
     pub fn start(request: Request, turn: usize, cx: &App) -> Self {
         if let Some(path) = std::env::var_os("AGENTIX_DEMO") {
             let text = std::fs::read_to_string(&path);
@@ -23,7 +33,9 @@ impl Source {
         let run = agent::run(request);
         Self {
             events: run.events.clone(),
-            _run: Some(run),
+            run: Some(run),
+            #[cfg(test)]
+            test_input: None,
             _demo: None,
         }
     }
@@ -35,7 +47,9 @@ impl Source {
             let text = match text {
                 Ok(text) => text.replace("\r\n", "\n"),
                 Err(error) => {
-                    let _ = sender.send(Event::Failed(format!("Demo-Datei: {error}"))).await;
+                    let _ = sender
+                        .send(Event::Failed(format!("Demo-Datei: {error}")))
+                        .await;
                     return;
                 }
             };
@@ -54,8 +68,10 @@ impl Source {
         });
         Self {
             events,
-            _run: None,
+            run: None,
             _demo: Some(demo),
+            #[cfg(test)]
+            test_input: None,
         }
     }
 
@@ -64,7 +80,8 @@ impl Source {
     pub fn test(events: async_channel::Receiver<Event>) -> Self {
         Self {
             events,
-            _run: None,
+            run: None,
+            test_input: None,
             _demo: None,
         }
     }

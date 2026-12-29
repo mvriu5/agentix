@@ -1,6 +1,6 @@
 //! Markdown with real typography. The text can be selected across paragraphs and copied.
 
-use crate::{BlockView, Content, chart::pen::tabular, is_web, theme};
+use crate::{BlockEvent, BlockView, Content, chart::pen::tabular, preview_url, theme};
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, Div, Entity,
     FocusHandle, FontStyle, FontWeight, HighlightStyle, HitboxBehavior, Hsla, KeyDownEvent, MouseButton,
@@ -169,8 +169,12 @@ impl Inline {
             }
             self.push(&text[..start], self.look);
             let at = self.text.len();
-            self.push(url, Look { link: true, ..self.look });
-            self.links.push((at..self.text.len(), url.to_owned()));
+            if preview_url(url, false).is_some() {
+                self.push(url, Look { link: true, ..self.look });
+                self.links.push((at..self.text.len(), url.to_owned()));
+            } else {
+                self.push(url, self.look);
+            }
             text = &rest[url.len()..];
         }
         self.push(text, self.look);
@@ -195,7 +199,7 @@ impl Inline {
             Event::End(TagEnd::Strikethrough) => self.look.strike = false,
             Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => {
                 // Anything but a web address stays plain text.
-                self.look.link = is_web(dest_url);
+                self.look.link = preview_url(dest_url, false).is_some();
                 self.link = Some((self.text.len(), dest_url.to_string()));
             }
             Event::End(TagEnd::Link | TagEnd::Image) => {
@@ -604,6 +608,7 @@ fn nearest(layouts: &[(usize, TextLayout)], at: Point<Pixels>) -> Option<Place> 
 fn mouse(draw: &Draw, text: &Markdown, focus: FocusHandle) -> impl IntoElement + use<> {
     let layouts = draw.layouts.clone();
     let view = draw.view.clone();
+    let preview = draw.view.clone();
     let (selecting, over_link) = (text.selecting, text.hovered.is_some());
     let update = move |cx: &mut App, change: &mut dyn FnMut(&mut Markdown) -> bool| {
         view.update(cx, |view, cx| {
@@ -635,7 +640,9 @@ fn mouse(draw: &Draw, text: &Markdown, focus: FocusHandle) -> impl IntoElement +
                     }
                     let place = place_at(&layouts.borrow(), event.position);
                     let mut focused = false;
+                    let mut pressed_link = false;
                     update(cx, &mut |text| {
+                        pressed_link = place.is_some_and(|(id, at)| find_link(&text.nodes, id, at).is_some());
                         text.selection = place.map(|place| (place, place));
                         // Two clicks take the word, three the whole paragraph.
                         if let Some((id, at)) = place
@@ -653,7 +660,7 @@ fn mouse(draw: &Draw, text: &Markdown, focus: FocusHandle) -> impl IntoElement +
                         window.focus(&focus, cx);
                         window.prevent_default();
                     }
-                    if over_link {
+                    if pressed_link {
                         cx.stop_propagation();
                     }
                 }
@@ -699,18 +706,20 @@ fn mouse(draw: &Draw, text: &Markdown, focus: FocusHandle) -> impl IntoElement +
                     }
                 }
             });
-            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
                     return;
                 }
                 let mut open = None;
                 update(cx, &mut |text| {
                     let still = text.selection.is_some_and(|(a, b)| a == b);
-                    if text.selecting
-                        && still
-                        && let Some((id, link)) = text.hovered
+                    if text.selecting && still && hitbox.is_hovered(window)
+                        && let Some(((id, at), _)) = text.selection
+                        && let Some(link) = find_link(&text.nodes, id, at)
+                        && let Some((end_id, end_at)) = place_at(&layouts.borrow(), event.position)
+                        && end_id == id && find_link(&text.nodes, id, end_at) == Some(link)
                     {
-                        open = find_url(&text.nodes, id, link).map(str::to_owned);
+                        open = find_url(&text.nodes, id, link).and_then(|url| preview_url(url, false));
                     }
                     if still {
                         text.selection = None;
@@ -718,7 +727,7 @@ fn mouse(draw: &Draw, text: &Markdown, focus: FocusHandle) -> impl IntoElement +
                     std::mem::take(&mut text.selecting)
                 });
                 if let Some(url) = open {
-                    cx.open_url(&url);
+                    preview.update(cx, |_, cx| cx.emit(BlockEvent::Preview(url)));
                 }
             });
         },
@@ -756,8 +765,7 @@ fn find_link(nodes: &[Node], id: usize, at: usize) -> Option<usize> {
 }
 
 fn find_url(nodes: &[Node], id: usize, link: usize) -> Option<&str> {
-    let url = find(nodes, id)?.links.get(link)?.1.as_str();
-    is_web(url).then_some(url)
+    Some(find(nodes, id)?.links.get(link)?.1.as_str())
 }
 
 impl Draw {

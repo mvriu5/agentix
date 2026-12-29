@@ -4,9 +4,9 @@ use super::{Menu, appear, row};
 use crate::{composer, shell::Shell, ui};
 use agentix_blocks::theme;
 use agentix_core::agent::{Provider, Status};
-use gpui::{
-    AnyElement, Context, Div, PathPromptOptions, Stateful, Window, div, prelude::*, px,
-};
+use gpui::{AnyElement, Context, Div, PathPromptOptions, Stateful, Window, div, prelude::*, px};
+
+mod effort;
 
 impl Shell {
     pub fn toggle_agents(&mut self, cx: &mut Context<Self>) {
@@ -19,7 +19,7 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn agents(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn agents(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let agents = Provider::ALL.map(|provider| self.agent_row(provider, cx));
         let models = self.model_rows(cx);
         let size = window.viewport_size();
@@ -41,6 +41,8 @@ impl Shell {
                     .child(ui::separator())
                     .child(ui::heading("Modell"))
                     .children(models)
+                    .child(ui::separator())
+                    .child(effort::slider(&self.prefs, window, cx))
                     .child(ui::separator())
                     .child(ui::heading("Arbeitsordner"))
                     .child(self.folder(cx)),
@@ -81,16 +83,18 @@ impl Shell {
             });
         });
         let row = row(provider.name())
-            .child(check(chosen))
-            .child(provider.name())
+            .min_h(px(38.))
+            .when(chosen, |el| el.bg(theme::subtle()))
+            .child(ui::provider_icon(provider, 18.))
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(provider.name()),
+            )
             .child(state)
+            .child(check(chosen))
             .on_click(choose);
-        let hint = hint.map(|hint| {
-            hint.pl(px(31.))
-                .pr(px(8.))
-                .pb(px(8.))
-                .text_size(px(12.))
-        });
+        let hint = hint.map(|hint| hint.pl(px(31.)).pr(px(8.)).pb(px(8.)).text_size(px(12.)));
         div().flex_none().child(row).children(hint)
     }
 
@@ -100,12 +104,15 @@ impl Shell {
         let chosen = prefs.model().cloned();
         let known = prefs.agents.get(&provider);
         let models = known.map(|agent| agent.models.clone()).unwrap_or_default();
-        let mut models: Vec<_> = models.into_iter().map(|(id, name)| (Some(id), name)).collect();
+        let mut models: Vec<_> = models
+            .into_iter()
+            .map(|model| (Some(model.id), model.name))
+            .collect();
         models.insert(0, (None, "Standard".into()));
         let rows = models.into_iter().enumerate().map(|(at, (id, name))| {
             let choose = {
                 let id = id.clone();
-                cx.listener(move |shell, _, window, cx| {
+                cx.listener(move |shell, _, _, cx| {
                     shell.prefs.update(cx, |prefs, cx| {
                         prefs.change(cx, |settings| match &id {
                             Some(id) => {
@@ -116,7 +123,6 @@ impl Shell {
                             }
                         });
                     });
-                    shell.close_menu(window, cx);
                 })
             };
             row(("model", at))
@@ -157,9 +163,7 @@ impl Shell {
             })
             .tooltip(ui::tooltip(path))
             .on_click(choose)
-            .child(
-                ui::icon_button("remove-folder", "close", "Ordner entfernen").on_click(remove),
-            )
+            .child(ui::icon_button("remove-folder", "close", "Ordner entfernen").on_click(remove))
     }
 
     fn choose_folder(&mut self, cx: &mut Context<Self>) {

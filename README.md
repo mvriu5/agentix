@@ -17,7 +17,7 @@ Rebuild the website archives from the project root in PowerShell after changes t
 ```powershell
 cargo build --locked --release
 .\windows\setup-tinyasr.ps1
-Compress-Archive -LiteralPath target/release/agentix.exe,target/release/tinyasr -DestinationPath docs/Agentix-Windows.zip -Force
+Compress-Archive -LiteralPath target/release/agentix.exe,target/release/tinyasr,crates/app/brands/LobeHub-LICENSE.txt -DestinationPath docs/Agentix-Windows.zip -Force
 $schemas = Get-ChildItem docs -Filter *.md | ForEach-Object { "docs/$($_.Name)" }
 tar -a -cf docs/Agentix-macOS-source.zip Cargo.toml Cargo.lock crates macos.sh @schemas
 ```
@@ -59,7 +59,7 @@ Choose the agent, its model and a working folder with the button at the bottom l
 | [Kanban, timeline and calendar](docs/planning.md) | Move cards, check off milestones and explore dates |
 | [Mind map and flowchart](docs/diagrams.md) | Fold branches and explore paths through a process |
 | [Map](docs/map.md) | Offline itinerary with coordinates, schematic coasts and distances along supplied segments |
-| [3D scene and simulation](docs/science.md) | Rotate primitive shapes, animate orbits and explore pendulums or projectiles |
+| [3D scene and simulation](docs/science.md) | Explore shaded solids, molecular bonds, custom profiles, orbits, pendulums and projectiles |
 | [Widget](docs/widget.md) | Combine controls, calculations, graphics and animation with a JSON source preview |
 
 Try "Show the world population since 1950 as an area chart" and then "Turn it into green bars". The second message changes the existing chart.
@@ -78,7 +78,7 @@ Widgets run a bounded set of declarative operations. Their code preview displays
 - Click the map button at the bottom right to show or hide the overview. Click a block on the map to move there. The camera follows off-screen changes until you pan or zoom manually.
 - Open the bottom-left view menu to fit all blocks or focus a selection. Presentation starts at the last selected block or the first block in reading order. Use the arrow keys or Space to navigate. Escape restores your view.
 - Export all blocks or a selection as a document. HTML includes local search, collapsible sections and sortable tables. PDF and PNG require a local Chrome or Edge installation. The document reflows blocks and shows data for complex interactive views. It includes loaded images and resolved values. Review the file before sharing.
-- For an ambiguous decision the agent can offer two or three variants. Choose one to update linked blocks immediately. A live block can read a scalar at a JSON Pointer from a public HTTPS endpoint. Check the URL, then refresh once or start periodic updates. Pause stops polling. The last value is saved on the canvas and may be included in agent context.
+- For an ambiguous decision the agent can offer two or three variants. Hover over an option to highlight its preview blocks. Click to keep the chosen design, update linked values, and hide both the alternatives and the picker. Undo restores the choices. Hidden blocks remain in the saved document and agent context, and are omitted from presentations and exports. A live block can read a scalar at a JSON Pointer from a public HTTPS endpoint. Check the URL, then refresh once or start periodic updates. Pause stops polling. The last value is saved on the canvas and may be included in agent context.
 - On Windows, click the microphone to dictate German locally with [TinyASR](https://github.com/dkaraush/tinyasr). Click again to finish. Review and send the draft yourself. Keep the bundled tinyasr folder next to the executable. For a debug build run `windows\setup-tinyasr.ps1 target\debug`.
 
 
@@ -98,7 +98,13 @@ Click a block to select it, and your next message is about that block. Drag bloc
 | Ctrl + N | New canvas |
 | Esc | Clear the selection |
 
-A message sent while the agent is working waits until the reply is finished.
+You can send follow-ups while an agent works. Agentix forwards them to the active Codex turn or Claude stream. If the turn has closed, the provider has changed or a message was not acknowledged, Agentix queues it for the next turn. Demo mode also uses the queue. The composer shows short activity labels while new blocks reserve their space with animated placeholders.
+
+Open the agent menu to select a model and adjust reasoning effort. Agentix remembers this choice for each model and provider. Auto uses the provider default. Changes apply to the next run.
+
+## Web preview
+
+Click a web link to open a private preview drawer. Use the toolbar to navigate, copy the address, expand the panel or open the page in your system browser. An `iframe` block shows its HTTPS source and waits for a click before loading a sandboxed frame. Some sites block embedding. Choose **Direkt anzeigen** to visit the page in the drawer. The preview uses WebView2 on Windows and WebKit on macOS. Web content can make network requests. Only open sources you trust.
 
 ## Access and privacy
 
@@ -107,6 +113,8 @@ A message sent while the agent is working waits until the reply is finished.
 - Each message sends the content of the current canvas to the agent you chose.
 - Image links written by an agent load automatically. Addresses on your computer or local network are blocked.
 - Canvases and settings are stored in `%APPDATA%\Agentix`. Set `AGENTIX_DATA` to use another folder. The CLIs also keep their usual session history.
+
+The Codex and Claude icons are bundled from [Lobe Icons](https://github.com/lobehub/lobe-icons) under the [MIT license](crates/app/brands/LobeHub-LICENSE.txt).
 
 ## How it works
 

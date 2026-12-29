@@ -20,6 +20,13 @@ pub fn variants(json: &Value, s: f32, cx: &mut Context<BlockView>) -> AnyElement
             continue;
         }
         let selected = json["selected"] == value;
+        let ids: Vec<_> = opt["blocks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
         row = row.child(
             div()
                 .id(("variant", i))
@@ -37,7 +44,19 @@ pub fn variants(json: &Value, s: f32, cx: &mut Context<BlockView>) -> AnyElement
                     theme::border()
                 })
                 .cursor_pointer()
-                .hover(|d| d.bg(theme::subtle()))
+                .hover(|d| {
+                    d.bg(theme::subtle())
+                        .border_color(theme::accent().opacity(0.45))
+                })
+                .when(!ids.is_empty(), |d| {
+                    d.on_hover(cx.listener(move |_, over: &bool, _, cx| {
+                        cx.emit(crate::BlockEvent::Highlight(if *over {
+                            ids.clone()
+                        } else {
+                            vec![]
+                        }));
+                    }))
+                })
                 .text_size(px(14. * s))
                 .child(
                     div()

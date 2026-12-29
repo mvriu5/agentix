@@ -77,6 +77,8 @@ pub struct Shell {
     /// Height the composer covers at the bottom of the canvas.
     pub covered: Rc<Cell<f32>>,
     board_events: Subscription,
+    preview_events: Subscription,
+    pub browser: Option<crate::browser::Drawer>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -126,6 +128,7 @@ impl Shell {
                 async {}
             }),
         ];
+        let preview_events = Self::watch_links(&board, cx);
         let board_events = cx.observe(&board, |_, _, cx| cx.notify());
         Self {
             prefs,
@@ -140,6 +143,8 @@ impl Shell {
             background: vec![],
             covered,
             board_events,
+            preview_events,
+            browser: None,
             _subscriptions: subscriptions,
         }
     }
@@ -213,6 +218,8 @@ impl Shell {
             let (input, covered) = (self.input.clone(), self.covered.clone());
             CanvasView::new(board.clone(), input, covered, window, cx)
         });
+        self.preview_events = Self::watch_links(&board, cx);
+        self.browser = None;
         self.board_events = cx.observe(&board, |_, _, cx| cx.notify());
         let id = board.read(cx).id.clone();
         self.prefs.update(cx, |prefs, cx| {
@@ -249,6 +256,10 @@ impl Shell {
     }
 
     fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
+        if self.browser.is_some() {
+            self.close_preview(window, cx);
+            return;
+        }
         #[cfg(windows)]
         if self.recording.take().is_some() {
             cx.notify();
@@ -327,9 +338,11 @@ impl Render for Shell {
         }
         let open = matches!(self.menu, Menu::Canvases(_));
         let toggle = cx.listener(|shell, _: &ClickEvent, window, cx| {
+            shell.browser = None;
             shell.toggle_canvases(window, cx);
         });
         let canvas = AnyView::from(self.canvas.clone());
+        let drawer = self.preview_layer(window, cx);
         if self.canvas.read(cx).slide.is_some() {
             return div()
                 .size_full()
@@ -339,6 +352,8 @@ impl Render for Shell {
                 .text_color(theme::text())
                 .on_key_down(cx.listener(
                     |s, e: &KeyDownEvent, w, cx| match e.keystroke.key.as_str() {
+                        "escape" if s.browser.is_some() => s.close_preview(w, cx),
+                        _ if s.browser.is_some() => (),
                         "escape" => s.end_show(w, cx),
                         "left" | "up" => s.advance(-1, w, cx),
                         "right" | "down" | "space" => s.advance(1, w, cx),
@@ -357,7 +372,8 @@ impl Render for Shell {
                         .h(window.viewport_size().height - px(TITLEBAR))
                         .w_full()
                         .child(canvas)
-                        .child(self.show_controls(cx)),
+                        .child(self.show_controls(cx))
+                        .children(drawer),
                 )
                 .into_any_element();
         }
@@ -416,7 +432,8 @@ impl Render for Shell {
                     .child(fade(0., 72.).bottom_0())
                     .child(self.composer(window, cx))
                     .child(self.studio(window, cx))
-                    .children(self.menu_layer(window, cx)),
+                    .children(self.menu_layer(window, cx))
+                    .children(drawer),
             )
             .into_any_element()
     }

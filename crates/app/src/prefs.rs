@@ -1,14 +1,14 @@
 //! Settings and what is known about the installed agents, shared by all canvases.
 
 use crate::store::{Settings, Store};
-use agentix_core::agent::{Provider, Status};
+use agentix_core::agent::{Model, Provider, Status};
 use gpui::{AppContext, Context, Task};
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
 pub struct Agent {
     pub status: Status,
     /// Model ids with their display names.
-    pub models: Vec<(String, String)>,
+    pub models: Vec<Model>,
 }
 
 pub struct Prefs {
@@ -78,17 +78,113 @@ impl Prefs {
         self.settings.models.get(&self.settings.provider)
     }
 
-    /// Display name of the chosen model, if it is not the default.
-    pub fn model_name(&self) -> Option<String> {
+    fn chosen_model(&self) -> Option<&Model> {
         let id = self.model()?;
         let models = &self.agents.get(&self.settings.provider)?.models;
-        let name = models.iter().find(|(model, _)| model == id);
-        Some(name.map_or(id, |(_, name)| name).clone())
+        models.iter().find(|model| &model.id == id)
+    }
+
+    pub fn effort_steps(&self) -> Vec<String> {
+        self.chosen_model().map_or_else(
+            || self.settings.provider.default_efforts(),
+            |model| model.efforts.clone(),
+        )
+    }
+
+    pub fn effort(&self) -> Option<&str> {
+        let provider = self.settings.provider;
+        let model = self.model().map_or("", String::as_str);
+        let value = self.settings.efforts.get(&provider)?.get(model)?;
+        // A provider can remove levels. Respect a saved setting during startup,
+        // but never send it when a refreshed model advertises different choices.
+        if self.agents.contains_key(&provider) && !self.effort_steps().contains(value) {
+            return None;
+        }
+        Some(value)
+    }
+
+    pub fn set_effort(&mut self, value: Option<&str>, cx: &mut Context<Self>) {
+        if value == self.effort() {
+            return;
+        }
+        let model = self.model().cloned().unwrap_or_default();
+        self.change(cx, |settings| {
+            let efforts = settings.efforts.entry(settings.provider).or_default();
+            if let Some(value) = value {
+                efforts.insert(model, value.into());
+            } else {
+                efforts.remove(&model);
+            }
+        });
+    }
+
+    pub fn model_name(&self) -> Option<String> {
+        let model = self
+            .chosen_model()
+            .map(|m| &m.name)
+            .or_else(|| self.model());
+        match (model, self.effort().map(effort_name)) {
+            (Some(name), Some(level)) => Some(format!("{name} · {level}")),
+            (None, Some(level)) => Some(level.into()),
+            (name, None) => name.cloned(),
+        }
     }
 
     /// Folder the agent works in. A chosen folder that is gone does not count.
     pub fn cwd(&self) -> PathBuf {
         let folder = self.settings.folder.clone().filter(|dir| dir.is_dir());
         folder.unwrap_or_else(|| self.store.workspace())
+    }
+}
+
+pub fn effort_name(value: &str) -> &str {
+    match value {
+        "none" => "Aus",
+        "minimal" => "Minimal",
+        "low" => "Niedrig",
+        "medium" => "Mittel",
+        "high" => "Hoch",
+        "xhigh" => "Sehr hoch",
+        "max" => "Max",
+        "ultra" => "Ultra",
+        "persistent" => "Ausdauernd",
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::tests::Temp;
+
+    #[gpui::test]
+    fn effort_survives_reload_and_is_scoped_to_each_model(cx: &mut gpui::TestAppContext) {
+        let temp = Temp::new();
+        let store = Arc::new(temp.store());
+        let prefs = cx.new(|_| Prefs::new(store.clone()));
+        prefs.update(cx, |prefs, cx| {
+            prefs.settings.provider = Provider::Claude;
+            prefs
+                .settings
+                .models
+                .insert(Provider::Claude, "sonnet".into());
+            prefs.set_effort(Some("high"), cx);
+            prefs
+                .settings
+                .models
+                .insert(Provider::Claude, "opus".into());
+            assert_eq!(prefs.effort(), None);
+            prefs.set_effort(Some("medium"), cx);
+            prefs.flush();
+        });
+        let mut reloaded = Prefs::new(store);
+        assert_eq!(reloaded.effort(), Some("medium"));
+        reloaded
+            .settings
+            .models
+            .insert(Provider::Claude, "sonnet".into());
+        assert_eq!(reloaded.effort(), Some("high"));
+        reloaded.settings.provider = Provider::Codex;
+        assert_eq!(reloaded.effort(), None);
     }
 }

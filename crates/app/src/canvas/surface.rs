@@ -228,6 +228,10 @@ impl Element for Surface {
                 if let Some(at) = items.iter().position(|item| &item.id == id) {
                     view.camera.focus(rects[at], 78., 1.65);
                 }
+            } else if let Some(id) = view.choice.take() {
+                if let Some(at) = items.iter().position(|item| item.id == id) {
+                    view.camera.reveal(&rects[at], covered);
+                }
             } else if let Some(at) = block {
                 view.camera.reveal(&rects[at], covered);
             } else if !busy {
@@ -348,7 +352,7 @@ impl Element for Surface {
                     let origin = window.pixel_snap_point(view.origin(rect) + rise);
                     let color = if view.slide.is_some() {
                         None
-                    } else if item.selected {
+                    } else if item.selected || view.board.read(cx).highlighted.contains(&item.id) {
                         Some(theme::accent())
                     } else if view.hovered.as_ref() == Some(&item.id) {
                         Some(theme::border())

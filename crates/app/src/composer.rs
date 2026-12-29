@@ -1,13 +1,14 @@
 //! The text field at the bottom and everything that hangs on it.
 
+mod activity;
+
 use crate::{board::Board, menus::Menu, shell::Shell, ui};
 use agentix_blocks::theme;
 use agentix_core::agent::Status;
 use gpui::{
     Animation, AnimationExt, Context, Div, Focusable, FontWeight, MouseButton, Stateful, Window,
-    canvas, div, prelude::*, pulsating_between, px, white,
+    canvas, div, prelude::*, px, white,
 };
-use std::time::Duration;
 
 const WIDTH: f32 = 720.;
 const BOTTOM: f32 = 20.;
@@ -82,6 +83,7 @@ impl Shell {
     }
 
     fn field(&self, cx: &mut Context<Self>) -> Div {
+        let activity = activity::render(self.board.read(cx));
         div()
             .occlude()
             .flex()
@@ -103,10 +105,14 @@ impl Shell {
             .children(self.selection_chip(cx))
             .child(
                 div()
+                    .flex()
+                    .items_start()
+                    .gap(px(12.))
                     .px(px(18.))
                     .pt(px(14.))
                     .pb(px(8.))
-                    .child(self.input.clone()),
+                    .child(div().min_w_0().flex_1().child(self.input.clone()))
+                    .children(activity),
             )
             .child(
                 div()
@@ -171,15 +177,35 @@ impl Shell {
             Some(agent) => matches!(agent.status, Status::Ready { .. }),
             None => true,
         };
+        let open = matches!(self.menu, Menu::Agents);
+        let logo = ui::provider_icon(provider, 17.);
+        let logo = if cx.reduce_motion() {
+            logo.into_any_element()
+        } else {
+            logo.with_animation(
+                ("composer-logo", provider as usize),
+                Animation::new(std::time::Duration::from_millis(210))
+                    .with_easing(gpui::ease_out_quint()),
+                |icon, t| {
+                    icon.relative()
+                        .top(px((1. - t) * 3.))
+                        .opacity(0.35 + 0.65 * t)
+                },
+            )
+            .into_any_element()
+        };
         ui::button("agent")
             .h(px(30.))
             .px(px(10.))
             .gap(px(6.))
             .rounded(px(10.))
-            .when(matches!(self.menu, Menu::Agents), |el| {
-                el.bg(theme::subtle())
+            .bg(theme::subtle())
+            .when(open, |el| {
+                el.border_color(theme::border()).bg(theme::surface())
             })
-            .hover(|el| el.bg(theme::subtle()))
+            .hover(|el| el.border_color(theme::border()).bg(theme::surface()))
+            .active(|el| el.bg(theme::border()))
+            .child(logo)
             .text_size(px(13.))
             .text_color(theme::muted())
             .when(!ready, |el| {
@@ -191,21 +217,34 @@ impl Shell {
                     .text_color(theme::text())
                     .child(provider.name()),
             )
-            .children(prefs.model_name())
-            .child(ui::icon("chevron", 13., theme::muted()))
-            .tooltip(ui::tooltip("Agent, Modell und Ordner"))
+            .min_w_0()
+            .when_some(prefs.model_name(), |el, model| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .w(px(1.))
+                        .h(px(12.))
+                        .mx(px(2.))
+                        .bg(theme::faint().opacity(0.4)),
+                )
+                .child(div().min_w_0().truncate().child(model))
+            })
+            .child(ui::icon(
+                if open { "chevron-up" } else { "chevron" },
+                13.,
+                theme::muted(),
+            ))
+            .tooltip(ui::tooltip("Agent, Modell, Reasoning und Ordner"))
             .on_click(cx.listener(|shell, _, _, cx| shell.toggle_agents(cx)))
     }
 
     fn send_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let busy = self.board.read(cx).busy();
         let empty = self.input.read(cx).text().trim().is_empty();
-        // With text there is something to queue, so the button sends.
+        // A follow-up can be sent while a reply is still streaming.
         let stops = busy && empty;
         let (id, icon, tip) = if stops {
             ("stop", "stop", "Stoppen")
-        } else if busy {
-            ("send", "send", "Danach senden (Enter)")
         } else {
             ("send", "send", "Senden (Enter)")
         };
@@ -237,7 +276,7 @@ impl Shell {
             }))
     }
 
-    /// Quiet lines above the field: examples, what the agent does, errors, the queue.
+    /// Notices that need space outside the input.
     fn notices(&self, cx: &mut Context<Self>) -> Option<Div> {
         let board = self.board.read(cx);
         let mut lines = vec![];
@@ -270,21 +309,6 @@ impl Shell {
                 .child(close("dismiss", "Ausblenden").on_click(dismiss));
             lines.push(line);
         }
-        if let Some(activity) = &board.activity {
-            let pulse = Animation::new(Duration::from_millis(1800))
-                .repeat()
-                .with_easing(pulsating_between(0.35, 1.))
-                .with_max_fps(30.);
-            let dot = div()
-                .flex_none()
-                .size(px(6.))
-                .mx(px(4.))
-                .rounded_full()
-                .bg(theme::accent())
-                .with_animation("pulse", pulse, |el, t| el.opacity(t));
-            let text = div().min_w_0().truncate().child(activity.clone());
-            lines.push(notice().child(dot).child(text));
-        }
         for (at, message) in board.queue.iter().enumerate() {
             let text = message.text.lines().next().unwrap_or_default().to_owned();
             let remove = cx.listener(move |shell, _, _, cx| {
@@ -315,7 +339,8 @@ impl Shell {
 
     fn examples(&self, cx: &mut Context<Self>) -> Option<Div> {
         let board = self.board.read(cx);
-        if !board.canvas.blocks.is_empty() || !self.input.read(cx).text().is_empty() {
+        if board.busy() || !board.canvas.blocks.is_empty() || !self.input.read(cx).text().is_empty()
+        {
             return None;
         }
         let chips = EXAMPLES.iter().enumerate().map(|(at, (label, text))| {

@@ -35,9 +35,10 @@ fn encoded(img: &gpui::RenderImage) -> Option<String> {
 }
 
 fn document(canvas: &Canvas, selection: Option<&[String]>, images: &Images) -> String {
+    let hidden = crate::choices::hidden(canvas);
     let blocks: Vec<_> = resolve(canvas)
         .into_iter()
-        .filter(|b| selection.is_none_or(|ids| ids.contains(&b.id)))
+        .filter(|b| !hidden.contains(&b.id) && selection.is_none_or(|ids| ids.contains(&b.id)))
         .map(|b| {
             let body = agentix_blocks::unfenced(&b.body);
             let mut data = if b.kind.is_json() {
@@ -45,6 +46,9 @@ fn document(canvas: &Canvas, selection: Option<&[String]>, images: &Images) -> S
             } else {
                 Value::String(body.into())
             };
+            if b.kind == Kind::Iframe {
+                data = json!({"label":data["label"],"description":data["description"]});
+            }
             if b.kind == Kind::Image {
                 data =
                     json!({"alt":data["alt"],"png":images.get(&b.id).and_then(|img|encoded(img))});
@@ -244,6 +248,35 @@ fn save(html: &str, dest: &Path, ext: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use agentix_core::model::Block;
+    #[test]
+    fn exports_exclude_the_picker_and_other_previews() {
+        let choice=Block{
+            id:"picker".into(),kind:Kind::Variants,title:Some("choose me".into()),
+            body:r#"{"selected":"a","options":[{"value":"a","blocks":["a"]},{"value":"b","blocks":["b"]}]}"#.into(),
+            ..Default::default()
+        };
+        let canvas = Canvas {
+            title: None,
+            blocks: vec![
+                choice,
+                Block {
+                    id: "a".into(),
+                    body: "kept design".into(),
+                    ..Default::default()
+                },
+                Block {
+                    id: "b".into(),
+                    body: "other design".into(),
+                    ..Default::default()
+                },
+            ],
+        };
+        let doc = document(&canvas, None, &Images::new());
+        assert!(doc.contains("kept design"));
+        assert!(!doc.contains("other design"));
+        assert!(!doc.contains("choose me"));
+    }
+
     #[test]
     fn selection_is_inert_and_scoped() {
         let canvas = Canvas {

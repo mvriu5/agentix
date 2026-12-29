@@ -1,6 +1,6 @@
 use super::output::Output;
 use super::process::{Tree, drain};
-use super::{End, Event, Failure, GRACE, Provider, Request, lines};
+use super::{End, Event, Failure, GRACE, Inbox, Input, Provider, Request};
 use serde_json::{Map, Value, json};
 use std::io::{self, Write};
 use std::path::Path;
@@ -30,7 +30,12 @@ const NOTES: &str = "
 - After generating an image, show it with an image block whose src is the absolute path of the saved file.
 ";
 
-pub fn run(request: &Request, tree: &Tree, out: &mut Output) -> Result<(), Failure> {
+pub(super) fn run(
+    request: &Request,
+    tree: &Tree,
+    out: &mut Output,
+    inbox: &mut Inbox,
+) -> Result<(), Failure> {
     let mut command = ME.command().ok_or_else(|| Failure::Other(ME.missing()))?;
     command.current_dir(&request.cwd).arg("app-server");
     for feature in DISABLED {
@@ -51,7 +56,8 @@ pub fn run(request: &Request, tree: &Tree, out: &mut Output) -> Result<(), Failu
         };
         // A failed write means Codex already exited, which stderr explains.
         client.start().ok()?;
-        lines(output).find_map(|value| client.read(&value, out).unwrap_or(Some(Err(String::new()))))
+        inbox.read(output);
+        client.exchange(inbox, out).ok()?
     });
     if let Some(Ok(())) = end {
         tree.finish();
@@ -91,8 +97,80 @@ const CONFIG: u64 = 2;
 const RESUME: u64 = 3;
 const START: u64 = 4;
 const TURN: u64 = 5;
+const STEER: u64 = 6;
 
 impl<W: Write> Client<'_, W> {
+    fn exchange(&mut self, inbox: &mut Inbox, out: &mut Output) -> io::Result<Option<End>> {
+        let mut turn = None;
+        let mut in_flight = false;
+        let mut rejected = false;
+        let mut completed = None::<std::time::Instant>;
+        loop {
+            // A steer response can race turn/completed. Wait for its receipt, but
+            // never send a late prompt to a different turn.
+            let input = match completed {
+                Some(at) => inbox
+                    .receiver
+                    .recv_timeout(GRACE.saturating_sub(at.elapsed()))
+                    .ok(),
+                None => inbox.receiver.recv().ok(),
+            };
+            match input {
+                Some(Input::Follow(prompt)) => inbox.waiting.push_back(prompt),
+                Some(Input::Output(value)) => {
+                    if value["id"] == STEER && value.get("method").is_none() {
+                        if in_flight {
+                            in_flight = false;
+                            if value.get("error").is_none()
+                                && value["result"]["turnId"].as_str() == turn.as_deref()
+                            {
+                                out.send(Event::Steered);
+                            } else {
+                                // Keep reading the current reply even on older servers.
+                                rejected = true;
+                            }
+                        }
+                        if completed.is_some() {
+                            return Ok(Some(Ok(())));
+                        }
+                    } else if completed.is_none() {
+                        let info = if value["id"] == TURN {
+                            Some(&value["result"])
+                        } else if value["method"] == "turn/started"
+                            && value["params"]["threadId"] == self.thread
+                        {
+                            Some(&value["params"])
+                        } else {
+                            None
+                        };
+                        if let Some(id) = info.and_then(|p| p["turn"]["id"].as_str()) {
+                            turn.get_or_insert_with(|| id.to_owned());
+                        }
+                        if let Some(end) = self.read(&value, out)? {
+                            if end.is_err() || !in_flight {
+                                return Ok(Some(end));
+                            }
+                            completed = Some(std::time::Instant::now());
+                        }
+                    }
+                }
+                _ => return Ok(completed.map(|_| Ok(()))),
+            }
+            if !rejected
+                && !in_flight
+                && completed.is_none()
+                && let Some(id) = &turn
+                && let Some(prompt) = inbox.waiting.pop_front()
+            {
+                self.send(json!({"id":STEER,"method":"turn/steer","params":{
+                    "threadId":self.thread,"expectedTurnId":id,
+                    "input":[{"type":"text","text":prompt,"text_elements":[]}]
+                }}))?;
+                in_flight = true;
+            }
+        }
+    }
+
     fn send(&mut self, message: Value) -> io::Result<()> {
         writeln!(self.input, "{message}")?;
         self.input.flush()
@@ -184,7 +262,11 @@ impl<W: Write> Client<'_, W> {
                     .to_owned();
                 out.send(Event::Session(self.thread.clone()));
                 let input = json!([{"type":"text","text":self.request.prompt}]);
-                self.send(json!({"id":TURN,"method":"turn/start","params":{"threadId":self.thread,"input":input}}))?;
+                let mut params = json!({"threadId":self.thread,"input":input});
+                if let Some(effort) = &self.request.effort {
+                    params["effort"] = json!(effort);
+                }
+                self.send(json!({"id":TURN,"method":"turn/start","params":params}))?;
             }
             _ => {}
         }
@@ -288,10 +370,76 @@ mod tests {
     use super::super::tests::events;
     use super::*;
 
+    #[test]
+    fn steer_during_startup_waits_for_the_turn_and_handles_a_late_receipt() {
+        for accepted in [true, false] {
+            let request = Request {
+                provider: ME,
+                model: None,
+                effort: None,
+                system: String::new(),
+                prompt: String::new(),
+                session: None,
+                cwd: ".".into(),
+            };
+            let mut client = Client {
+                request: &request,
+                input: Vec::new(),
+                thread: "thread".into(),
+                commentary: None,
+                images: vec![],
+            };
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let mut inbox = Inbox {
+                sender,
+                receiver,
+                waiting: Default::default(),
+            };
+            let (tx, rx) = async_channel::unbounded();
+            let mut out = Output::new(tx);
+            for input in [
+                Input::Follow("A".into()),
+                Input::Output(
+                    json!({"method":"turn/started","params":{"threadId":"unrelated","turn":{"id":"other"}}}),
+                ),
+                Input::Output(json!({"id":TURN,"result":{"turn":{"id":"active"}}})),
+                Input::Follow("B".into()),
+                Input::Output(
+                    json!({"method":"item/agentMessage/delta","params":{"delta":"body"}}),
+                ),
+                Input::Output(
+                    json!({"method":"turn/completed","params":{"turn":{"status":"completed"}}}),
+                ),
+                Input::Output(if accepted {
+                    json!({"id":STEER,"result":{"turnId":"active"}})
+                } else {
+                    json!({"id":STEER,"error":{"message":"No active turn"}})
+                }),
+                Input::Closed,
+            ] {
+                inbox.sender.send(input).unwrap();
+            }
+            assert_eq!(client.exchange(&mut inbox, &mut out).unwrap(), Some(Ok(())));
+            let written: Value = serde_json::from_slice(&client.input).unwrap();
+            assert_eq!(written["method"], "turn/steer");
+            assert_eq!(written["params"]["threadId"], "thread");
+            assert_eq!(written["params"]["expectedTurnId"], "active");
+            assert_eq!(written["params"]["input"][0]["text"], "A");
+            assert_eq!(out.text, "body");
+            assert_eq!(
+                std::iter::from_fn(|| rx.try_recv().ok())
+                    .filter(|e| *e == Event::Steered)
+                    .count(),
+                usize::from(accepted)
+            );
+        }
+    }
+
     fn replay(sample: &str, session: Option<&str>) -> (Vec<Event>, Option<End>, String) {
         let request = Request {
             provider: ME,
             model: None,
+            effort: Some("high".into()),
             system: "S".into(),
             prompt: "P".into(),
             session: session.map(str::to_owned),
@@ -322,6 +470,7 @@ mod tests {
     #[test]
     fn reads_a_recorded_run() {
         let (events, end, sent) = replay(include_str!("samples/codex.jsonl"), None);
+        assert!(sent.contains(r#""effort":"high""#));
         assert_eq!(
             events[0],
             Event::Session("01a2c298-bf6e-77d0-873c-4e83d9fe177d".into())
