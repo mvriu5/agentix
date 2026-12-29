@@ -14,8 +14,3 @@ for (const button of document.querySelectorAll('.terminal button')) {
         setTimeout(() => (button.textContent = 'Copy'), 2000)
     }
 }
-window.addEventListener(
-    'scroll',
-    () => document.querySelector('header').classList.toggle('floating', scrollY > 34),
-    { passive: true }
-)

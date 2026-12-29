@@ -82,6 +82,15 @@ canvas.onpointerleave = () => {
 
 const scenes = [
     {
+        title: 'Studio launch',
+        chart: 'Project timeline',
+        inputs: [
+            ['Design', 2, 10, 5, ' days'],
+            ['Build', 4, 14, 9, ' days'],
+        ],
+        prompts: ['Add a three-day beta before launch.', 'Remove the beta and launch after testing.'],
+    },
+    {
         title: 'Planetary motion',
         chart: 'A solar system in miniature',
         inputs: [
@@ -110,6 +119,31 @@ const scenes = [
     },
 ]
 const tabs = [...document.querySelectorAll('.tabs button')]
+const side = $('#side')
+const toggleSidebar = (open) => {
+    $('#sideToggle').setAttribute('aria-expanded', open)
+    side.inert = !open
+    $('.window').classList.toggle('expanded', open)
+}
+$('#sideToggle').onclick = () => toggleSidebar(side.inert)
+$('#saved').replaceChildren(
+    ...scenes.map(({ title }, i) => {
+        const button = document.createElement('button')
+        button.textContent = title
+        button.onclick = () => {
+            choose(i)
+            toggleSidebar(false)
+            $('#sideToggle').focus()
+        }
+        return button
+    })
+)
+$('.window').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+        toggleSidebar(false)
+        $('#sideToggle').focus()
+    }
+})
 let active = 0,
     alternate = false,
     paused = matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -117,6 +151,7 @@ function choose(index) {
     active = index
     alternate = false
     tabs.forEach((tab, i) => tab.setAttribute('aria-pressed', i === active))
+    Array.from($('#saved').children).forEach((el, i) => el.setAttribute('aria-pressed', i === active))
     const scene = scenes[index]
     $('#title').textContent = scene.title
     $('#inputs').innerHTML = scene.inputs
@@ -131,7 +166,7 @@ const curve = (fn) =>
     Array.from({ length: 321 }, (_, i) => (i ? 'L' : 'M') + i * 2 + ' ' + fn(i / 320).toFixed(2)).join('')
 function render(animate = false) {
     const scene = scenes[active]
-    const [a, b] = [...document.querySelectorAll('input')].map((input, i) => {
+    const [a, b] = [...document.querySelectorAll('#inputs input')].map((input, i) => {
         input.style.setProperty(
             '--progress',
             ((input.value - input.min) / (input.max - input.min)) * 100 + '%'
@@ -141,11 +176,58 @@ function render(animate = false) {
     })
     $('#question').textContent = scene.prompts[Number(alternate)]
     $('#chartTitle').textContent = scene.chart
+    $('#chart').classList.toggle('timeline', active === 0)
     let graph = '',
         heading,
         description,
         metric
     if (active === 0) {
+        const phases = [
+            ['Design', a],
+            ['Build', b],
+            ['Test', 4],
+            ...(alternate ? [['Beta', 3]] : []),
+            ['Launch', 1],
+        ]
+        const days = phases.reduce((count, row) => count + row[1], 0)
+        const unit = 500 / 35
+        for (let i = 0; i < 5; i++) {
+            const x = 125 + i * 100
+            graph +=
+                '<text x="' +
+                x +
+                '" y="19" font-size="15" fill="#657287">Week ' +
+                (i + 1) +
+                '</text>' +
+                path('M' + x + ' 33V245', '#e4e9f2', 1)
+        }
+        let start = 0
+        phases.forEach(([label, length], i) => {
+            const y = 43 + i * (alternate ? 41 : 51)
+            graph +=
+                '<text x="0" y="' +
+                (y + 19) +
+                '" font-size="17" fill="#283347">' +
+                label +
+                '</text><rect x="' +
+                (125 + start * unit) +
+                '" y="' +
+                y +
+                '" width="' +
+                unit * length +
+                '" height="26" rx="6" fill="' +
+                ['#b9d5ff', '#4086ff', '#82aefb', '#2359c6', '#fe985f'][i] +
+                '"/>'
+            start += length
+        })
+        heading = 'Team budget'
+        description =
+            'At $600 per working day, this ' +
+            days +
+            '-day plan ' +
+            (alternate ? 'includes a private beta.' : 'goes straight from testing to launch.')
+        metric = '$' + format(days * 600)
+    } else if (active === 1) {
         const orbit = (r) =>
             `M${320 - r * 56} 124a${56 * r} ${22 * r} 0 1 0 ${112 * r} 0a${56 * r} ${22 * r} 0 1 0 -${112 * r} 0`
         for (let i = 1; i <= 5; i++) graph += path(orbit(i), i === a ? blue : '#dae3f3', i === a ? 2 : 1.5)
@@ -164,7 +246,7 @@ function render(animate = false) {
                 ? ' The orange planet takes 2.83 Earth years.'
                 : ' One AU is the average Earth–Sun distance.')
         metric = format(a ** 1.5) + (a === 1 ? ' Earth year' : ' Earth years')
-    } else if (active === 1) {
+    } else if (active === 2) {
         const layers = alternate ? 8 : 1
         for (let i = 0; i < layers; i++) {
             const d = Array.from({ length: 721 }, (_, j) => {
@@ -234,6 +316,7 @@ $('#send').onclick = () => {
 $('#reset').onclick = () => choose(active)
 $('#question').onclick = () => $('#send').click()
 $('.tools select').onchange = (event) => {
+    $('#agentLogo').src = 'assets/' + event.target.value.toLowerCase() + '.svg'
     $('#send').style.background = event.target.value === 'Claude' ? orange : blue
     render(true)
 }
@@ -278,6 +361,10 @@ for (const group of [
     '.workspace>*',
     '.prompt',
     '.block h2',
+    '.bench',
+    '.pair',
+    '.flow-grid > div',
+    '.eyebrow',
     '.lead',
     '.formats button',
     '.example',
@@ -288,18 +375,11 @@ for (const group of [
     '.word span',
 ]) {
     document.querySelectorAll(group).forEach((el, index) => {
-        const delay = el.matches('h2,.lead') ? 0 : index * (group === '.word span' ? 68 : 105)
+        const delay = el.matches('h2,.lead') ? 0 : (index % 6) * (group === '.word span' ? 68 : 105)
         el.style.setProperty('--delay', delay + 'ms')
         reveal.observe(el)
     })
 }
-
-const header = $('header')
-function pin() {
-    header.classList.toggle('floating', scrollY > 34)
-}
-window.addEventListener('scroll', pin, { passive: true })
-pin()
 
 for (let n = 0; n < 19; n++) {
     const strand = document.createElementNS('http://www.w3.org/2000/svg', 'path')
