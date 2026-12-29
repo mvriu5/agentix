@@ -1,7 +1,19 @@
 //! Draws the content of canvas blocks: markdown, charts, stats, images, SVG.
 
+mod calendar;
 mod chart;
-mod expr;
+mod comparison;
+mod flowchart;
+pub mod form;
+mod grid;
+mod kanban;
+mod map;
+mod mindmap;
+mod scene;
+mod simulation;
+mod timeline;
+mod widget;
+use agentix_core::expr;
 mod image;
 mod markdown;
 mod number;
@@ -38,12 +50,18 @@ enum Content {
     Stats(Stats),
     Image(ImageView),
     Svg(SvgView),
+    Interactive(Value),
 }
 
 /// One block's content. It fills the width it is given and has its own height.
 /// Title, frame, selection and dragging belong to the app.
 pub struct BlockView {
     kind: Kind,
+    /// Persisted expressions and user state, distinct from the resolved view.
+    raw: String,
+    playback: scene::Playback,
+    widget_source: bool,
+    widget_clock: widget::Clock,
     body: String,
     streaming: bool,
     base: PathBuf,
@@ -60,6 +78,10 @@ impl BlockView {
     pub fn new(block: &Block, base: PathBuf, cx: &mut Context<Self>) -> Self {
         let mut view = Self {
             kind: block.kind,
+            raw: block.body.clone(),
+            playback: Default::default(),
+            widget_source: false,
+            widget_clock: Default::default(),
             body: block.body.clone(),
             streaming: block.streaming,
             base,
@@ -73,16 +95,47 @@ impl BlockView {
 
     /// Called for every streamed change, so it must be cheap when little changed.
     pub fn set_block(&mut self, block: &Block, cx: &mut Context<Self>) {
+        self.set_resolved(block, &block.body, cx);
+    }
+
+    pub fn set_resolved(&mut self, block: &Block, raw: &str, cx: &mut Context<Self>) -> bool {
+        let unchanged = self.raw == raw;
+        if !unchanged {
+            raw.clone_into(&mut self.raw);
+        }
         if self.kind == block.kind && self.streaming == block.streaming && self.body == block.body {
-            return;
+            if !unchanged {
+                cx.notify();
+            }
+            return !unchanged;
         }
         if self.kind != block.kind {
+            self.playback = Default::default();
+            self.widget_source = false;
+            self.widget_clock = Default::default();
             self.content = Content::Empty;
         }
         self.kind = block.kind;
         self.streaming = block.streaming;
         self.body.clone_from(&block.body);
         self.read(cx);
+        cx.notify();
+        true
+    }
+
+    /// Change one field of the source document without flattening any formulas.
+    pub fn edit(&mut self, pointer: &str, value: Value, cx: &mut Context<Self>) {
+        if self.streaming || !self.kind.is_json() {
+            return;
+        }
+        let Ok(mut source) = serde_json::from_str::<Value>(unfenced(&self.raw)) else {
+            return;
+        };
+        if !write_pointer(&mut source, pointer, value) {
+            return;
+        }
+        self.raw = source.to_string();
+        cx.emit(BlockEvent::Edited(self.raw.clone()));
         cx.notify();
     }
 
@@ -100,7 +153,8 @@ impl BlockView {
                 match &mut self.content {
                     Content::Text(text) => text.set(&self.body, self.streaming),
                     content => {
-                        *content = Content::Text(Box::new(Markdown::new(&self.body, self.streaming)));
+                        *content =
+                            Content::Text(Box::new(Markdown::new(&self.body, self.streaming)));
                     }
                 }
                 None
@@ -112,7 +166,7 @@ impl BlockView {
                 self.read_svg(cx);
                 None
             }
-            Kind::Chart | Kind::Stats | Kind::Image => self.read_json(cx).err(),
+            _ => self.read_json(cx).err(),
         };
         if self.streaming {
             // Half a body is not wrong yet, and what was there before stays visible.
@@ -129,21 +183,84 @@ impl BlockView {
         if self.streaming && !source.ends_with(['}', ']']) {
             return Ok(());
         }
-        let json: Value =
-            serde_json::from_str(source).map_err(|_| "Die Daten dieses Blocks sind nicht lesbar.")?;
+        let json: Value = serde_json::from_str(source)
+            .map_err(|_| "Die Daten dieses Blocks sind nicht lesbar.")?;
         self.content = match self.kind {
             Kind::Chart => {
                 let before = match &self.content {
                     Content::Chart(view) => Some(&**view),
                     _ => None,
                 };
-                Content::Chart(Box::new(ChartView::new(Chart::parse(&json, source)?, before)))
+                Content::Chart(Box::new(ChartView::new(
+                    Chart::parse(&json, source)?,
+                    before,
+                )))
             }
             Kind::Stats => Content::Stats(Stats::parse(&json)?),
-            _ => return self.read_image(&json, cx),
+            Kind::Image => return self.read_image(&json, cx),
+            _ if json.is_object() => Content::Interactive(json),
+            _ => return Err("Für diesen Block wird ein JSON-Objekt benötigt.".into()),
         };
         Ok(())
     }
+}
+
+fn escape_pointer(key: &str) -> String {
+    key.replace('~', "~0").replace('/', "~1")
+}
+
+// Bound inputs are driven by their source. A gesture on a derived view
+// must never silently replace the expression with the current result.
+fn bound(value: &Value) -> bool {
+    value
+        .as_object()
+        .is_some_and(|obj| obj.keys().any(|key| key.starts_with('$')))
+}
+
+fn contains_binding(value: &Value) -> bool {
+    match value {
+        Value::Array(values) => values.iter().any(contains_binding),
+        Value::Object(obj) => bound(value) || obj.values().any(contains_binding),
+        _ => false,
+    }
+}
+
+fn write_pointer(source: &mut Value, pointer: &str, value: Value) -> bool {
+    if source
+        .pointer(pointer)
+        .is_some_and(|v| v == &value || contains_binding(v))
+    {
+        return false;
+    }
+    if pointer.is_empty() {
+        *source = value;
+        return true;
+    }
+    let Some(path) = pointer.strip_prefix('/') else {
+        return false;
+    };
+    let mut target = source;
+    for token in path.split('/') {
+        if bound(target) {
+            return false;
+        }
+        let key = token.replace("~1", "/").replace("~0", "~");
+        if target.is_null() {
+            *target = serde_json::json!({});
+        }
+        target = match target {
+            Value::Object(map) => map.entry(key).or_insert(Value::Null),
+            Value::Array(items) => {
+                let Some(item) = key.parse::<usize>().ok().and_then(|i| items.get_mut(i)) else {
+                    return false;
+                };
+                item
+            }
+            _ => return false,
+        };
+    }
+    *target = value;
+    true
 }
 
 /// Agents like to wrap raw content in a code fence.
@@ -171,10 +288,12 @@ fn background<T: Send + 'static>(
 ) {
     let (sender, receiver) = async_channel::bounded(1);
     // Decoders and the SVG parser recurse, so they get more than the usual stack.
-    let thread = std::thread::Builder::new().stack_size(16 << 20).spawn(move || {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok();
-        sender.send_blocking(result).ok();
-    });
+    let thread = std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok();
+            sender.send_blocking(result).ok();
+        });
     if let Err(error) = thread {
         eprintln!("cannot start a thread: {error}");
     }
@@ -231,6 +350,31 @@ impl Render for BlockView {
                 Content::Stats(stats) => stats.render(scale),
                 Content::Image(image) => image.render(scale, cx),
                 Content::Svg(svg) => svg.render(scale, self.streaming, cx),
+                Content::Interactive(json) => match self.kind {
+                    Kind::Grid => grid::render(json, &self.raw, scale, window, cx),
+                    Kind::Comparison => comparison::render(json, scale, window, cx),
+                    Kind::Form => form::render(json, scale, window, cx),
+                    Kind::Kanban => kanban::render(json, scale, window, cx),
+                    Kind::Calendar => calendar::render(json, scale, window, cx),
+                    Kind::Timeline => timeline::render(json, scale, window, cx),
+                    Kind::Mindmap => mindmap::render(json, scale, window, cx),
+                    Kind::Flowchart => flowchart::render(json, scale, window, cx),
+                    Kind::Map => map::render(json, scale, window, cx),
+                    Kind::Scene => scene::render(json, &mut self.playback, scale, window, cx),
+                    Kind::Simulation => {
+                        simulation::render(json, &mut self.playback, scale, window, cx)
+                    }
+                    Kind::Widget => widget::render(
+                        json,
+                        &self.raw,
+                        self.widget_source,
+                        &mut self.widget_clock,
+                        scale,
+                        window,
+                        cx,
+                    ),
+                    _ => unreachable!("built-in block dispatched as widget"),
+                },
             }
         };
         div()
@@ -248,6 +392,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn edits_preserve_expressions_and_accept_escaped_keys() {
+        let mut source = serde_json::json!({"values":{"rate":{"$ref":"loan.values.rate"}}});
+        for pointer in ["/values/rate", "/values/rate/x", "/values"] {
+            assert!(!write_pointer(&mut source, pointer, Value::from(1)));
+        }
+        assert!(write_pointer(&mut source, "/values/a~1b~0", Value::from(5)));
+        assert_eq!(source["values"]["a/b~"], 5);
+        assert_eq!(source["values"]["rate"]["$ref"], "loan.values.rate");
+    }
+
+    #[test]
     fn code_fences_are_removed() {
         assert_eq!(unfenced("```json\n{\"a\":1}\n```"), "{\"a\":1}");
         assert_eq!(unfenced(" {} "), "{}");
@@ -257,7 +412,14 @@ mod tests {
     #[test]
     fn only_web_links_count() {
         assert!(is_web("https://example.com/a?b=c") && is_web("HTTP://example.com"));
-        for url in ["file:///C:/x", "javascript:alert(1)", "ms-settings://x", "https://a b", "//x", ""] {
+        for url in [
+            "file:///C:/x",
+            "javascript:alert(1)",
+            "ms-settings://x",
+            "https://a b",
+            "//x",
+            "",
+        ] {
             assert!(!is_web(url), "{url}");
         }
     }

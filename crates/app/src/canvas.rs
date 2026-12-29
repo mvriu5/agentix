@@ -1,5 +1,6 @@
 //! Shows a board: moving around on it, and selecting, dragging and resizing blocks.
 
+mod connections;
 mod surface;
 
 use crate::{
@@ -9,7 +10,7 @@ use crate::{
     layout::Rect,
 };
 use agentix_blocks::theme;
-use agentix_core::model::Pin;
+use agentix_core::model::{Kind, Pin};
 use gpui::{
     App, Bounds, Context, CursorStyle, Entity, FocusHandle, Focusable, MouseButton,
     MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollDelta, ScrollEvent, Subscription, Window,
@@ -39,9 +40,9 @@ enum Gesture {
     /// Pressed on empty space: moves the view, or clears the selection if it stays put.
     Pan { moved: bool },
     /// Pressed on a block without having moved yet.
-    Press { id: String, add: bool },
+    Press { id: String, add: bool, single: bool },
     /// Block ids with their distance to the mouse, in canvas pixels.
-    Move { blocks: Vec<(String, f32, f32)> },
+    Move { blocks: Vec<(String, f32, f32, Option<f32>)> },
     Resize { id: String, started: bool },
 }
 
@@ -236,6 +237,21 @@ impl CanvasView {
     }
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let hit = self.hit(e.position, cx);
+        // Editors and controls own the inside of a component. Keep the title,
+        // frame and grip available even for components with no empty space.
+        if e.button == MouseButton::Left
+            && let Some((id, Zone::Body)) = &hit
+            && let Some(block) = self.board.read(cx).block(id)
+            && !matches!(block.kind, Kind::Text | Kind::Chart | Kind::Stats | Kind::Image | Kind::Svg)
+            && let Some(rect) = self.rect(id)
+        {
+            let (x, y) = self.canvas_point(e.position);
+            let title_height = if block.title.is_some() { 30. } else { 0. };
+            if rect.contains(x, y) && y >= rect.y + title_height {
+                return;
+            }
+        }
         // An empty input keeps the focus: one can go on typing right away.
         // Text that was just selected in a block needs it for copying, though.
         if self.input.read(cx).text().is_empty() && !window.default_prevented() {
@@ -244,12 +260,12 @@ impl CanvasView {
         }
         self.start = e.position;
         self.last = e.position;
-        let hit = self.hit(e.position, cx);
         self.gesture = match (e.button, hit) {
             (MouseButton::Left, Some((id, Zone::Edge))) => Gesture::Resize { id, started: false },
             (MouseButton::Left, Some((id, _))) => Gesture::Press {
                 id,
-                add: e.modifiers.control || e.modifiers.shift,
+                add: e.modifiers.control || e.modifiers.shift || e.modifiers.platform,
+                single: e.modifiers.alt,
             },
             (MouseButton::Left | MouseButton::Middle, _) => Gesture::Pan { moved: false },
             _ => return,
@@ -293,8 +309,8 @@ impl CanvasView {
                     moved: before || moved,
                 };
             }
-            Gesture::Press { id, .. } if moved => {
-                self.gesture = self.start_move(id, cx);
+            Gesture::Press { id, single, .. } if moved => {
+                self.gesture = self.start_move(id, single, cx);
                 self.drag(e.position, cx);
             }
             Gesture::Resize { id, started } if moved || started => {
@@ -327,21 +343,44 @@ impl CanvasView {
         f32::from(way.x).hypot(f32::from(way.y)) >= THRESHOLD
     }
 
-    /// Takes the pressed block along, or the whole selection it belongs to.
-    fn start_move(&mut self, id: String, cx: &mut Context<Self>) -> Gesture {
+    /// Keep the clicked block last so its toolbar is the one shown.
+    fn members(board: &Board, id: String, single: bool) -> Vec<String> {
+        let mut ids = Vec::new();
+        if !single && let Some(group) = board.block(&id).and_then(|block| block.group.as_ref()) {
+            for block in &board.canvas.blocks {
+                if block.id != id && block.group.as_ref() == Some(group) {
+                    ids.push(block.id.clone());
+                }
+            }
+        }
+        ids.push(id);
+        ids
+    }
+
+    /// Alt-drag always moves just the pressed member, even inside a selection.
+    fn start_move(&mut self, id: String, single: bool, cx: &mut Context<Self>) -> Gesture {
         self.follow = false;
         let (x, y) = self.canvas_point(self.start);
         let ids = self.board.update(cx, |board, _| {
             board.begin_edit();
-            if board.selected.contains(&id) {
+            if !single && board.selected.contains(&id) {
                 board.selected.clone()
             } else {
-                vec![id]
+                Self::members(board, id, single)
             }
         });
+        let board = self.board.read(cx);
         let blocks = ids.into_iter().filter_map(|id| {
             let rect = self.rect(&id)?;
-            Some((id, x - rect.x, y - rect.y))
+            let block = board.block(&id)?;
+            // A block in a narrow free lane must not expand over its neighbour
+            // as it leaves the automatic layout.
+            let width = if (rect.w - crate::layout::Cell::of(block).width).abs() > 0.01 {
+                Some(rect.w)
+            } else {
+                block.pin.and_then(|pin| pin.w)
+            };
+            Some((id, x - rect.x, y - rect.y, width))
         });
         Gesture::Move {
             blocks: blocks.collect(),
@@ -354,10 +393,9 @@ impl CanvasView {
         };
         let (x, y) = self.canvas_point(position);
         self.board.update(cx, |board, cx| {
-            for (id, dx, dy) in blocks {
-                let w = board.block(id).and_then(|b| b.pin).and_then(|p| p.w);
+            for (id, dx, dy, w) in blocks {
                 let (x, y) = (x - dx, y - dy);
-                board.pin(id, Pin { x, y, w }, cx);
+                board.pin(id, Pin { x, y, w: *w }, cx);
             }
         });
     }
@@ -366,8 +404,19 @@ impl CanvasView {
         match std::mem::take(&mut self.gesture) {
             // The block kept the movement to itself, to select text.
             Gesture::Press { .. } if self.is_drag(position) => {}
-            Gesture::Press { id, add } => {
-                self.board.update(cx, |board, cx| board.select(&id, add, cx));
+            Gesture::Press { id, add, single } => {
+                self.board.update(cx, |board, cx| {
+                    let ids = Self::members(board, id, single);
+                    if ids.len() == 1 {
+                        return board.select(&ids[0], add, cx);
+                    }
+                    let remove = add && ids.iter().all(|id| board.selected.contains(id));
+                    board.selected.retain(|id| add && !ids.contains(id));
+                    if !remove {
+                        board.selected.extend(ids);
+                    }
+                    cx.notify();
+                });
             }
             Gesture::Pan { moved: false } => self.board.update(cx, Board::deselect),
             Gesture::None => return,

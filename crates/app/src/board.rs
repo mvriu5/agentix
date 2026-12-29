@@ -65,6 +65,7 @@ pub struct Board {
     pub canvas: Canvas,
     /// Updated by the surface without triggering another render.
     pub viewport: std::cell::Cell<Option<Space>>,
+    pub frames: std::cell::RefCell<HashMap<String, Space>>,
     pub slots: HashMap<String, Slot>,
     pub selected: Vec<String>,
     pub queue: VecDeque<Message>,
@@ -75,6 +76,7 @@ pub struct Board {
     pub touched: Option<String>,
     sessions: HashMap<Provider, Session>,
     history: History,
+    last_input: Option<(String, Instant)>,
     reply: Option<Reply>,
     turn: usize,
     prefs: Entity<Prefs>,
@@ -101,6 +103,7 @@ impl Board {
             id,
             canvas: document.canvas,
             viewport: Default::default(),
+            frames: Default::default(),
             slots: HashMap::new(),
             selected: vec![],
             queue: VecDeque::new(),
@@ -109,6 +112,7 @@ impl Board {
             touched: None,
             sessions: document.sessions,
             history: History::default(),
+            last_input: None,
             reply: None,
             turn: 0,
             store: prefs.read(cx).store.clone(),
@@ -146,30 +150,27 @@ impl Board {
         }
     }
 
-    fn sync(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(block) = self.canvas.blocks.iter().find(|block| block.id == id) else {
-            return;
-        };
+    fn sync(&mut self, block: &Block, raw: &str, cx: &mut Context<Self>) {
+        let id = &block.id;
         if let Some(slot) = self.slots.get_mut(id) {
-            slot.view.update(cx, |view, cx| view.set_block(block, cx));
-            slot.revision += 1;
+            if slot.view.update(cx, |view, cx| view.set_resolved(block, raw, cx)) {
+                slot.revision += 1;
+            }
             return;
         }
         let base = self.prefs.read(cx).cwd();
         let scale = self.scale;
         let view = cx.new(|cx| {
             let mut view = BlockView::new(block, base, cx);
+            view.set_resolved(block, raw, cx);
             view.set_scale(scale, cx);
             view
         });
         let id = id.to_owned();
         let key = id.clone();
         let events = cx.subscribe(&view, move |board, _, event, cx| {
-            if let BlockEvent::Edited(body) = event
-                && let Some(block) = board.block_mut(&id)
-            {
-                block.body = body.clone();
-                board.save_soon(cx);
+            if let BlockEvent::Edited(body) = event {
+                board.change_value(&id, body, cx);
             }
             if let Some(slot) = board.slots.get_mut(&id) {
                 slot.revision += 1;
@@ -187,6 +188,46 @@ impl Board {
         );
     }
 
+    fn change_value(&mut self, id: &str, body: &str, cx: &mut Context<Self>) {
+        if self.block(id).is_none_or(|b| b.streaming || b.body == body) {
+            return;
+        }
+        // A slider drag or a burst of keystrokes is one history entry.
+        if !self.busy() {
+            let continuous = self.last_input.as_ref().is_some_and(|(key, time)| {
+                key == id && time.elapsed() < Duration::from_millis(650)
+            });
+            if !continuous {
+                self.begin_edit();
+            }
+            self.last_input = Some((id.to_owned(), Instant::now()));
+        }
+        body.clone_into(&mut self.block_mut(id).unwrap().body);
+        self.refresh(&[id.to_owned()], cx);
+        self.save_soon(cx);
+    }
+
+    /// Keep expressions in the document. Only the block renderer receives
+    /// the materialized values. An edit never starts another agent request.
+    fn refresh(&mut self, touched: &[String], cx: &mut Context<Self>) {
+        use agentix_core::bindings::{has_bindings, resolve};
+        if self.canvas.blocks.iter().any(has_bindings) {
+            for (i, block) in resolve(&self.canvas).iter().enumerate() {
+                let source = &self.canvas.blocks[i];
+                if has_bindings(source) || touched.contains(&source.id) {
+                    let raw = source.body.clone();
+                    self.sync(block, &raw, cx);
+                }
+            }
+        } else {
+            for id in touched {
+                if let Some(block) = self.block(id).cloned() {
+                    self.sync(&block, &block.body, cx);
+                }
+            }
+        }
+    }
+
     /// Forgets views and selections of blocks that are gone.
     fn prune(&mut self) {
         let ids: HashSet<_> = self.canvas.blocks.iter().map(|b| b.id.as_str()).collect();
@@ -197,9 +238,7 @@ impl Board {
     fn sync_all(&mut self, fade: bool, cx: &mut Context<Self>) {
         self.prune();
         let ids: Vec<_> = self.canvas.blocks.iter().map(|b| b.id.clone()).collect();
-        for id in ids {
-            self.sync(&id, cx);
-        }
+        self.refresh(&ids, cx);
         if !fade {
             for slot in self.slots.values_mut() {
                 slot.born = None;
@@ -244,7 +283,9 @@ impl Board {
             provider,
             model: prefs.model().cloned(),
             system: agentix_core::GUIDE.to_owned(),
-            prompt: format!("{}\n\n{}", self.canvas.describe(&selected), message.text),
+            prompt: format!("{}\n\n{}", self.canvas.describe_spatial(
+                &selected, &self.frames.borrow(), self.viewport.get(),
+            ), message.text),
             session: session.filter(|s| s.fits(&cwd)).map(|s| s.id.clone()),
             cwd: cwd.clone(),
         };
@@ -290,6 +331,7 @@ impl Board {
                 }
             });
         });
+        self.last_input = None;
         self.history.record(self.canvas.clone());
         self.failure = None;
         self.touched = None;
@@ -338,21 +380,21 @@ impl Board {
         let mut touched: Vec<String> = vec![];
         for op in ops {
             let count = self.canvas.blocks.len();
-            let Some(id) = self.canvas.apply(op) else { continue };
-            if self.canvas.blocks.len() > count {
-                let space = self.viewport.get();
-                if let Some(block) = self.block_mut(&id) {
+            let space = self.viewport.get();
+            let changed = self.canvas.apply_spatial(op, &self.frames.borrow(), space);
+            for id in changed {
+                if self.canvas.blocks.len() > count && !self.slots.contains_key(&id)
+                    && let Some(block) = self.block_mut(&id)
+                {
                     block.space = space;
                 }
-            }
-            if touched.last() != Some(&id) {
-                touched.push(id);
+                if !touched.contains(&id) {
+                    touched.push(id);
+                }
             }
         }
         self.prune();
-        for id in &touched {
-            self.sync(id, cx);
-        }
+        self.refresh(&touched, cx);
         touched.retain(|id| self.block(id).is_some());
         let is_new = |id: &String| self.reply.as_ref().is_some_and(|r| !r.before.contains(id));
         if let Some(id) = touched.iter().rfind(|id| is_new(id)) {
@@ -402,6 +444,7 @@ impl Board {
     }
 
     pub fn begin_edit(&mut self) {
+        self.last_input = None;
         if !self.busy() {
             self.history.record(self.canvas.clone());
         }
@@ -411,7 +454,11 @@ impl Board {
         if !ids.is_empty() {
             self.edit(cx, |board| {
                 board.canvas.blocks.retain(|b| !ids.contains(&b.id));
+                for block in &mut board.canvas.blocks {
+                    block.connections.retain(|target| !ids.contains(target));
+                }
             });
+            self.refresh(&[], cx);
         }
     }
 
@@ -420,6 +467,7 @@ impl Board {
             for block in &mut board.canvas.blocks {
                 if ids.contains(&block.id) {
                     block.pin = None;
+                    block.dashboard = None;
                 }
             }
         });
@@ -429,6 +477,7 @@ impl Board {
     pub fn pin(&mut self, id: &str, pin: Pin, cx: &mut Context<Self>) {
         if let Some(block) = self.block_mut(id) {
             block.pin = Some(pin);
+            block.dashboard = None;
             self.save_soon(cx);
             cx.notify();
         }
@@ -455,6 +504,7 @@ impl Board {
         step: impl FnOnce(&mut History, &Canvas) -> Option<Canvas>,
     ) {
         // Undo takes back the reply as a whole, so it must not go on.
+        self.last_input = None;
         self.queue.clear();
         if self.end_reply(cx)
             && let Some(canvas) = step(&mut self.history, &self.canvas)

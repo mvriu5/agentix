@@ -1,0 +1,3 @@
+**map** — Offline route sketch in Web Mercator with clickable stops, zoom and an itinerary.
+`{"markers":[{"label":"Rome","lat":41.9,"lon":12.5,"detail":"Day one"},{"label":"Florence","lat":43.77,"lon":11.25}],"selected":0,"zoom":1}`
+Supply 1–128 named markers in travel order. Indices start at zero. Zoom 1 fits all, up to 32 centers on the selected stop. Optional `path:[[lat,lon],...]` replaces straight connections with up to 4096 supplied coordinates. Set `route:false` for unconnected markers. The length sums geographic segments. Coasts are schematic at broad scales, local views show a coordinate grid. No street tiles, geocoding or automatic road routing.

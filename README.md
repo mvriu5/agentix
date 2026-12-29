@@ -17,7 +17,8 @@ Rebuild the website archives from the project root in PowerShell after changes t
 ```powershell
 cargo build --locked --release
 Compress-Archive -LiteralPath target/release/agentix.exe -DestinationPath docs/Agentix-Windows.zip -Force
-tar -a -cf docs/Agentix-macOS-source.zip Cargo.toml Cargo.lock crates macos.sh
+$schemas = Get-ChildItem docs -Filter *.md | ForEach-Object { "docs/$($_.Name)" }
+tar -a -cf docs/Agentix-macOS-source.zip Cargo.toml Cargo.lock crates macos.sh @schemas
 ```
 
 ![A canvas made by Codex: a flight path with sliders for launch speed and angle, a sketch of the forces and a short explanation](docs/images/interactive.png)
@@ -51,8 +52,24 @@ Choose the agent, its model and a working folder with the button at the bottom l
 | Key figures | Large numbers with a trend |
 | Image | Pictures from the web or from disk |
 | Drawing | Diagrams and sketches as SVG |
+| [Form](docs/form.md) | Text and number inputs, sliders, dropdowns, switches and preset buttons |
+| [Grid and comparison](docs/grid.md) | Editable, sortable tables with calculated cells and side-by-side comparisons |
+| [Kanban, timeline and calendar](docs/planning.md) | Move cards, check off milestones and explore dates |
+| [Mind map and flowchart](docs/diagrams.md) | Fold branches and explore paths through a process |
+| [Map](docs/map.md) | Offline itinerary with coordinates, schematic coasts and distances along supplied segments |
+| [3D scene and simulation](docs/science.md) | Rotate primitive shapes, animate orbits and explore pendulums or projectiles |
+| [Widget](docs/widget.md) | Combine controls, calculations, graphics and animation with a JSON source preview |
 
 Try "Show the world population since 1950 as an area chart" and then "Turn it into green bars". The second message changes the existing chart.
+
+### Build a tool in the conversation
+
+1. Ask for "A project estimator with a daily rate, a slider for working days, and a discount. Link the inputs to a total and chart."
+2. Move the slider. [Data bindings](docs/bindings.md) recalculate locally. The saved canvas keeps both the formulas and the inputs.
+3. Ask "Place the total to the right of the inputs, group them and draw an arrow to the chart." [Layout commands](docs/spatial.md) move, resize, align, group, connect or duplicate blocks. Select a group via its title or grip. Alt-click or Alt-drag targets just one member.
+4. Ask "Give me a second scenario with a different daily rate." Use a separate input block for independent assumptions.
+
+Widgets run a bounded set of declarative operations. Their code preview displays JSON. They cannot run shell commands, JavaScript or arbitrary HTML, read files or make network requests. Regular image blocks and the selected agent have separate access described below.
 
 ## Working on the canvas
 
@@ -89,7 +106,7 @@ Agentix starts the CLI of the agent and gives it a [guide](crates/core/src/guide
 | Crate | Purpose |
 | --- | --- |
 | [core](crates/core) | Canvas model, reply parser, Claude and Codex processes |
-| [blocks](crates/blocks) | Draws Markdown, charts, key figures, images and SVG |
+| [blocks](crates/blocks) | Native views, interactive controls, simulations and widget rendering |
 | [app](crates/app) | Window, canvas, input, menus and storage |
 
 The interface is written in Rust with [GPUI](https://gpui.rs).

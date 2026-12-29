@@ -1,7 +1,9 @@
 //! Streaming parser for the tags described in `guide.md`.
 
-use crate::model::{Block, Canvas, Kind, Width};
+use crate::model::{Block, Canvas, Kind, Space, Width};
+use crate::spatial::Layout;
 use serde_json::{Map, Value};
+use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
@@ -21,7 +23,7 @@ pub enum Op {
     Close {
         id: String,
     },
-    /// JSON merge patch for a chart, stats or image block.
+    /// JSON merge patch for a structured block.
     Patch {
         id: String,
         json: String,
@@ -29,6 +31,7 @@ pub enum Op {
     Remove {
         id: String,
     },
+    Layout(Layout),
     Clear,
     Title(String),
     /// Text outside every tag.
@@ -129,7 +132,7 @@ impl Body {
             } else {
                 "```".starts_with(line)
                     || line.starts_with("```")
-                    || ["<block", "<patch", "<remove", "<clear", "<canvas"]
+                    || ["<block", "<patch", "<remove", "<clear", "<canvas", "<layout"]
                         .iter()
                         .any(tag)
             }
@@ -224,7 +227,7 @@ impl Parser {
             return false;
         };
         let line = self.buf[..end].trim().to_owned();
-        if (line.starts_with("<block") || line.starts_with("<patch"))
+        if (line.starts_with("<block") || line.starts_with("<patch") || line.starts_with("<layout"))
             && !line.contains('>')
             && end < MAX_TAG
         {
@@ -262,6 +265,7 @@ impl Parser {
                     .map(|title| Op::Title(title.trim().to_owned())),
             ),
             ("remove", Some(id)) => ops.push(Op::Remove { id }),
+            ("layout", _) => ops.extend(Layout::parse(&tag).map(Op::Layout)),
             ("patch", Some(id)) if !tag.closed => {
                 self.body = Some(Body::new(id, Kind::Text, Some(String::new())))
             }
@@ -378,7 +382,7 @@ impl Body {
     }
 }
 
-struct Tag {
+pub(crate) struct Tag {
     name: &'static str,
     attributes: Vec<(String, String)>,
     /// `</name>`
@@ -398,7 +402,7 @@ impl Tag {
 
         let end = rest.starts_with('/');
         rest = rest.strip_prefix('/').unwrap_or(rest);
-        let name = ["block", "patch", "remove", "clear", "canvas"]
+        let name = ["block", "patch", "remove", "clear", "canvas", "layout"]
             .into_iter()
             .find(|name| rest.starts_with(name))?;
         rest = &rest[name.len()..];
@@ -458,7 +462,7 @@ impl Tag {
         }
     }
 
-    fn get(&self, key: &str) -> Option<&str> {
+    pub(crate) fn get(&self, key: &str) -> Option<&str> {
         self.attributes
             .iter()
             .find(|(name, _)| name == key)
@@ -483,7 +487,7 @@ fn escape(text: &str) -> String {
 }
 
 /// Turns any id into lower case a-z, 0-9 and hyphens.
-fn sanitise(id: &str) -> String {
+pub(crate) fn sanitise(id: &str) -> String {
     let mut out = String::new();
     for c in id.chars().flat_map(char::to_lowercase) {
         match c {
@@ -570,6 +574,9 @@ impl Canvas {
             }
             Op::Patch { id, json } => {
                 let block = self.block_mut(&id)?;
+                if !block.kind.is_json() {
+                    return None;
+                }
                 let Ok(Value::Object(mut patch)) = serde_json::from_str(&json) else {
                     return None;
                 };
@@ -592,8 +599,12 @@ impl Canvas {
             Op::Remove { id } => {
                 let at = self.blocks.iter().position(|block| block.id == id)?;
                 self.blocks.remove(at);
+                for block in &mut self.blocks {
+                    block.connections.retain(|other| other != &id);
+                }
                 Some(id)
             }
+            Op::Layout(_) => self.apply_spatial(op, &HashMap::new(), None).into_iter().next(),
             Op::Clear => {
                 self.blocks.clear();
                 None
@@ -646,6 +657,15 @@ impl Canvas {
     /// The canvas as the agent sees it: sent along with every user message.
     /// `selected` are the blocks the message refers to.
     pub fn describe(&self, selected: &[String]) -> String {
+        self.describe_spatial(selected, &HashMap::new(), None)
+    }
+
+    pub fn describe_spatial(
+        &self,
+        selected: &[String],
+        frames: &HashMap<String, Space>,
+        viewport: Option<Space>,
+    ) -> String {
         const BODY: usize = 12_000;
         const SELECTED_BODY: usize = 40_000;
         const TOTAL: usize = 80_000;
@@ -654,6 +674,12 @@ impl Canvas {
         let mut out = String::from("<canvas");
         if let Some(title) = &self.title {
             out += &format!(" title=\"{}\"", escape(title));
+        }
+        if let Some(v) = viewport {
+            out += &format!(
+                " viewport=\"{:.1},{:.1},{:.1},{:.1}\"",
+                v.left, v.top, v.right, v.bottom
+            );
         }
         out += ">\n";
         for block in &self.blocks {
@@ -664,6 +690,25 @@ impl Canvas {
             );
             if let Some(title) = &block.title {
                 out += &format!(" title=\"{}\"", escape(title));
+            }
+            if let Some(frame) = frames.get(&block.id) {
+                out += &format!(
+                    " frame=\"{:.1},{:.1},{:.1},{:.1}\"",
+                    frame.left, frame.top, frame.right, frame.bottom
+                );
+            }
+            if let Some(pin) = block.pin {
+                let y = block.dashboard.and_then(|_| frames.get(&block.id)).map_or(pin.y, |f| f.top);
+                out += &format!(" x=\"{:.1}\" y=\"{:.1}\"", pin.x, y);
+                if let Some(w) = pin.w {
+                    out += &format!(" w=\"{w:.1}\"");
+                }
+            }
+            if let Some(name) = &block.group {
+                out += &format!(" group=\"{}\"", escape(name));
+            }
+            if !block.connections.is_empty() {
+                out += &format!(" connects=\"{}\"", escape(&block.connections.join(",")));
             }
             out += &format!(" width=\"{}\">\n", block.width.as_str());
             let limit = if selected.contains(&block.id) {
@@ -680,7 +725,7 @@ impl Canvas {
                     .strip_prefix("</")
                     .or_else(|| start.strip_prefix('<'))
                     .unwrap_or_default();
-                if ["block", "patch", "remove", "clear", "canvas", "selected"]
+                if ["block", "patch", "remove", "clear", "canvas", "selected", "layout"]
                     .iter()
                     .any(|name| start.starts_with(name))
                 {
@@ -717,7 +762,7 @@ fn is_complete(kind: Kind, body: &str) -> bool {
     match kind {
         Kind::Text => true,
         Kind::Svg => body.contains("</svg>"),
-        Kind::Chart | Kind::Stats | Kind::Image => serde_json::from_str::<Value>(body).is_ok(),
+        _ => serde_json::from_str::<Value>(body).is_ok(),
     }
 }
 

@@ -1,6 +1,6 @@
 //! Places blocks on the canvas. All sizes are canvas pixels at 100 % zoom.
 
-use agentix_core::model::{Block, Kind, Space, Width};
+use agentix_core::model::{Block, DashboardRow, Kind, Space, Width};
 
 pub const COLUMN: f32 = 1200.;
 pub const GAP: f32 = 32.;
@@ -58,6 +58,7 @@ pub struct Cell {
     pub width: f32,
     pin: Option<(f32, f32)>,
     space: Option<Space>,
+    dashboard: Option<DashboardRow>,
 }
 
 impl Cell {
@@ -78,6 +79,7 @@ impl Cell {
             width: block.pin.and_then(|p| p.w).unwrap_or(natural),
             pin: block.pin.map(|p| (p.x, p.y)),
             space: block.space,
+            dashboard: block.dashboard,
         }
     }
 }
@@ -134,6 +136,7 @@ fn vacancy(space: Space, occupied: &[Rect], width: f32, min: f32, h: f32) -> Rec
 pub fn arrange(cells: &[Cell], mut measure: impl FnMut(usize, f32) -> f32) -> Vec<Rect> {
     let mut rects = vec![Rect::default(); cells.len()];
     let mut occupied = Vec::new();
+    let mut dashboards = Vec::new();
     let mut column = 0;
     let mut top = 0.;
     let mut row: f32 = 0.;
@@ -161,7 +164,32 @@ pub fn arrange(cells: &[Cell], mut measure: impl FnMut(usize, f32) -> f32) -> Ve
             Rect { x, y: top, w, h }
         };
         rects[i] = rect;
-        occupied.push(rect);
+        if let (Some(row), Some(_)) = (cell.dashboard, cell.pin) {
+            dashboards.push((row, i));
+        } else {
+            occupied.push(rect);
+        }
+    }
+
+    // Agent-specified order may differ from document order. Use actual heights
+    // at the new column widths, even on the first frame after a streamed reply.
+    dashboards.sort_by_key(|(row, _)| (row.id, row.row));
+    let mut previous: Option<DashboardRow> = None;
+    let mut bottom: f32 = 0.;
+    for (row, i) in dashboards {
+        let rect = &mut rects[i];
+        if let Some(last) = previous && last.id == row.id {
+            if row.row != last.row {
+                top = bottom + row.gap.clamp(0., 1024.);
+            }
+        } else {
+            top = rect.y;
+            bottom = top;
+        }
+        rect.y = top;
+        bottom = bottom.max(rect.bottom());
+        occupied.push(*rect);
+        previous = Some(row);
     }
     occupied.sort_by(|a, b| a.x.total_cmp(&b.x));
     for (i, cell) in cells.iter().enumerate() {
@@ -208,6 +236,34 @@ mod tests {
             pin,
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn new_dashboard_rows_follow_real_heights_even_out_of_document_order() {
+        use agentix_core::{model::Canvas, protocol::Parser};
+        use std::collections::HashMap;
+
+        let mut canvas = Canvas::default();
+        let mut parser = Parser::default();
+        let input = "<block id=a>A</block>\n<block id=b>B</block>\n<block id=c>C</block>\n\
+                     <layout action=dashboard ids=b,c,a columns=2 gap=20/>\n";
+        for op in parser.feed(input) {
+            canvas.apply_spatial(op, &HashMap::new(), None);
+        }
+        let mut cells: Vec<_> = canvas.blocks.iter().map(Cell::of).collect();
+        let before = flow(&cells, &[70., 220., 80.]);
+        assert_eq!(before[0].y, 240.);
+        let after = flow(&cells, &[70., 220., 490.]);
+        assert_eq!(after[0].y, 510.);
+        assert_eq!(after[1].y, after[2].y);
+        assert_eq!(after[2].x, after[1].right() + 20.);
+
+        // A dragged card no longer participates in the dashboard.
+        cells[2].dashboard = None;
+        cells[2].pin = Some((1500., 10.));
+        let dragged = flow(&cells, &[70., 220., 490.]);
+        assert_eq!(dragged[0].y, 240.);
+        assert_eq!(dragged[2].y, 10.);
     }
 
     #[test]

@@ -56,6 +56,49 @@ fn block(id: &str, body: &str) -> Event {
 }
 
 #[gpui::test]
+fn live_edits_update_dependents_preserve_links_and_survive_undo(cx: &mut TestAppContext) {
+    use agentix_core::bindings::resolve;
+    let t = setup(cx);
+    let reply = t.reply("Projekt kalkulieren", cx);
+    let text = r#"<block id="plan" type="form">
+{"fields":[{"id":"days","type":"slider"}],"values":{"days":2}}
+</block>
+<block id="total" type="stats">
+{"items":[{"label":"Kosten","value":{"$expr":"n*450","vars":{"n":{"$ref":"plan.values.days"}}}}]}
+</block>
+<block id="note" type="text">
+Gesamt {{total.items.0.value}}
+</block>
+<layout action="group" ids="plan,total" name="project"/>
+<layout action="connect" ids="plan" to="total"/>
+"#;
+    for line in text.split_inclusive('\n') {
+        t.say(&reply, Event::Text(line.into()), cx);
+    }
+    t.say(&reply, Event::Done, cx);
+    let (form, revision) = t.board.read_with(cx, |b, _| {
+        assert_eq!(b.block("plan").unwrap().connections, ["total"]);
+        assert_eq!(b.block("total").unwrap().group.as_deref(), Some("project"));
+        (b.slots["plan"].view.clone(), b.slots["note"].revision)
+    });
+    form.update(cx, |view, cx| view.edit("/values/days", 5.into(), cx));
+    cx.run_until_parked();
+    t.board.read_with(cx, |b, _| {
+        assert!(b.slots["note"].revision > revision);
+        assert!(b.block("total").unwrap().body.contains("$expr"));
+        assert!(resolve(&b.canvas)[2].body.contains("2250"));
+        assert!(!b.busy());
+    });
+    t.board.update(cx, Board::undo);
+    t.board.read_with(cx, |b, _| assert!(resolve(&b.canvas)[2].body.contains("900")));
+    t.board.update(cx, Board::redo);
+    t.board.update(cx, |b, _| b.flush());
+    let saved = t.store.load("1").unwrap();
+    assert!(resolve(&saved.canvas)[2].body.contains("2250"));
+    assert!(saved.canvas.blocks[1].body.contains("$ref"));
+}
+
+#[gpui::test]
 fn only_new_blocks_capture_the_viewport(cx: &mut TestAppContext) {
     let t = setup(cx);
     let agent = t.reply("Los", cx);

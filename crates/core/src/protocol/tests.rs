@@ -246,6 +246,92 @@ fn describes_the_canvas_for_the_agent() {
 }
 
 #[test]
+fn layout_tags_stream_and_the_agent_sees_the_result() {
+    let c = read(
+        r#"<block id="a" type="form">{"values":{"a":1}}</block>
+<block id="b" type="grid">{"rows":[]}</block>
+<patch id="a">{"values":{"a":7}}</patch>
+<layout action="group" ids="a,b" name="sales"/>
+<layout action="connect" ids="a" to="b"/>
+<layout action="move"
+ ids="b" x="125" y="-25"/>
+<layout action="resize" ids="b" w="504"/>"#,
+    );
+    assert_eq!(c.blocks[0].kind, Kind::Form);
+    assert_eq!(c.blocks[1].kind, Kind::Grid);
+    assert_eq!(c.blocks[0].body, r#"{"values":{"a":7}}"#);
+    assert_eq!(c.blocks[0].connections, ["b"]);
+    assert!(c.blocks.iter().all(|b| b.group.as_deref() == Some("sales")));
+    let space = Space { left: 30., top: 10., right: 820., bottom: 620. };
+    let frames = HashMap::from([("a".into(), space)]);
+    let snapshot = c.describe_spatial(&[], &frames, Some(space));
+    assert!(snapshot.contains(r#"viewport="30.0,10.0,820.0,620.0""#));
+    assert!(snapshot.contains(r#"frame="30.0,10.0,820.0,620.0" group="sales" connects="b""#));
+    assert!(snapshot.contains(r#"x="125.0" y="-25.0" w="504.0""#));
+    let updated = read_onto(&c, "<remove id=\"b\"/>");
+    assert!(updated.blocks[0].connections.is_empty());
+}
+
+#[test]
+fn layout_uses_measured_geometry_and_newer_commands_override_stale_frames() {
+    let mut c = read("<block id=a>A</block>\n<block id=b>B</block>\n<block id=c>C</block>");
+    let frames = HashMap::from([
+        ("a".into(), Space { left: 0., top: 10., right: 300., bottom: 130. }),
+        ("b".into(), Space { left: 500., top: 40., right: 750., bottom: 190. }),
+        ("c".into(), Space { left: 0., top: 340., right: 400., bottom: 470. }),
+    ]);
+    let view = Space { left: -20., top: 10., right: 1000., bottom: 690. };
+    let run = |c: &mut Canvas, input: &str| {
+        let op = Parser::default().feed(&format!("<layout {input}/>\n")).pop().unwrap();
+        c.apply_spatial(op, &frames, Some(view))
+    };
+    assert_eq!(run(&mut c, "action=dashboard ids=* columns=2 gap=20"), ["a", "b", "c"]);
+    assert_eq!(c.blocks[0].pin.unwrap().w, Some(500.));
+    assert_eq!(c.blocks[1].pin.unwrap().x, 500.);
+    assert_eq!(c.blocks[2].pin.unwrap().y, 180.);
+    run(&mut c, "action=resize ids=a factor=2");
+    run(&mut c, "action=move ids=b anchor=a side=right");
+    assert_eq!(c.blocks[1].pin.unwrap().x, 1012.);
+    run(&mut c, "action=align ids=a,c edge=bottom");
+    assert_eq!(c.blocks[2].pin.unwrap().y, 0.);
+    run(&mut c, "action=group ids=a,b name=pair");
+    run(&mut c, "action=move ids=@pair x=0 y=200");
+    assert_eq!(c.blocks[1].pin.unwrap().x, 1032.);
+    assert_eq!(c.blocks[1].pin.unwrap().y, 200.);
+    assert_eq!(run(&mut c, "action=duplicate ids=a new=copy"), ["copy"]);
+    assert_eq!(c.blocks[3].body, "A");
+    assert!(c.blocks[3].group.is_none());
+    assert!(run(&mut c, "action=duplicate ids=a new=copy").is_empty());
+    run(&mut c, "action=unpin ids=@pair");
+    assert_eq!(c.blocks[0].space, Some(view));
+    assert!(c.blocks[1].pin.is_none());
+}
+
+#[test]
+fn duplicates_rebind_local_formulas_and_keep_external_sources() {
+    let c = read(
+        r#"<block id="a" type="widget">
+{"cells":[{"$ref":"a.values.n"},{"$ref":"a2.values.n"}]}
+</block>
+<layout action="duplicate" ids="a" new="variant"/>"#,
+    );
+    let body: Value = serde_json::from_str(&c.blocks[1].body).unwrap();
+    assert_eq!(body["cells"][0]["$ref"], "variant.values.n");
+    assert_eq!(body["cells"][1]["$ref"], "a2.values.n");
+}
+
+#[test]
+fn invalid_layout_commands_are_ignored_and_markdown_does_not_execute_them() {
+    let c = read("<block id=a>\n<layout action=move ids=a x=100/>\n</block>");
+    assert!(c.describe(&[]).contains("\\<layout "));
+    assert_eq!(read_onto(&c, r#"<layout action="move" ids="a" x="NaN"/>
+<layout action="resize" ids="a" factor="-1"/>
+<layout action="connect" ids="a" to="a"/>
+<layout action="move" ids="a" anchor="absent" side="right"/>
+<layout action="resize" ids="a" w="9999999"/>"#), c);
+}
+
+#[test]
 fn survives_any_input() {
     // A small deterministic generator is enough to shuffle the interesting pieces.
     let pieces = [

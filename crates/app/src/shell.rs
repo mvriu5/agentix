@@ -246,7 +246,7 @@ impl Shell {
         let canvas = self.canvas.focus_handle(cx);
         if let Some(text) = &key.key_char
             && !command
-            && canvas.contains_focused(window, cx)
+            && canvas.is_focused(window)
             && !text.chars().any(char::is_control)
         {
             window.focus(&self.input.focus_handle(cx), cx);

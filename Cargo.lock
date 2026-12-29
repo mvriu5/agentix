@@ -95,7 +95,6 @@ dependencies = [
  "gpui_platform",
  "serde",
  "serde_json",
- "unicode-segmentation",
  "winresource",
 ]
 
@@ -112,6 +111,7 @@ dependencies = [
  "reqwest",
  "resvg",
  "serde_json",
+ "unicode-segmentation",
 ]
 
 [[package]]

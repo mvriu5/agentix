@@ -14,6 +14,18 @@ pub enum Kind {
     Image,
     /// Raw SVG markup.
     Svg,
+    Grid,
+    Comparison,
+    Form,
+    Kanban,
+    Calendar,
+    Timeline,
+    Mindmap,
+    Flowchart,
+    Map,
+    Scene,
+    Simulation,
+    Widget,
 }
 
 impl Kind {
@@ -25,6 +37,18 @@ impl Kind {
             Kind::Stats => "stats",
             Kind::Image => "image",
             Kind::Svg => "svg",
+            Kind::Grid => "grid",
+            Kind::Comparison => "comparison",
+            Kind::Form => "form",
+            Kind::Kanban => "kanban",
+            Kind::Calendar => "calendar",
+            Kind::Timeline => "timeline",
+            Kind::Mindmap => "mindmap",
+            Kind::Flowchart => "flowchart",
+            Kind::Map => "map",
+            Kind::Scene => "scene",
+            Kind::Simulation => "simulation",
+            Kind::Widget => "widget",
         }
     }
 
@@ -35,8 +59,24 @@ impl Kind {
             "stats" => Kind::Stats,
             "image" => Kind::Image,
             "svg" => Kind::Svg,
+            "grid" | "table" => Kind::Grid,
+            "comparison" => Kind::Comparison,
+            "form" | "controls" => Kind::Form,
+            "kanban" => Kind::Kanban,
+            "calendar" => Kind::Calendar,
+            "timeline" => Kind::Timeline,
+            "mindmap" => Kind::Mindmap,
+            "flowchart" => Kind::Flowchart,
+            "map" => Kind::Map,
+            "scene" | "3d" => Kind::Scene,
+            "simulation" => Kind::Simulation,
+            "widget" | "preview" | "code" => Kind::Widget,
             _ => Kind::Text,
         }
+    }
+
+    pub fn is_json(self) -> bool {
+        !matches!(self, Kind::Text | Kind::Svg)
     }
 }
 
@@ -84,12 +124,21 @@ pub struct Pin {
 
 /// Visible canvas area when this block was added. Unlike a pin this is a
 /// placement preference, so growing blocks can still make room for each other.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Space {
     pub left: f32,
     pub top: f32,
     pub right: f32,
     pub bottom: f32,
+}
+
+/// Pinned columns with rows that follow the measured height of preceding rows.
+/// Separate from user groups so a dashboard can contain several groups.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DashboardRow {
+    pub id: u64,
+    pub row: usize,
+    pub gap: f32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -105,6 +154,12 @@ pub struct Block {
     pub pin: Option<Pin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<Space>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connections: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dashboard: Option<DashboardRow>,
     /// The agent is still writing `body`, so JSON and SVG may be incomplete.
     #[serde(skip)]
     pub streaming: bool,

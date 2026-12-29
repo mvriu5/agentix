@@ -308,27 +308,49 @@ fn slider(index: usize, share: f32, active: bool, scale: f32, view: Entity<Block
 impl BlockView {
     fn slide(&mut self, index: usize, share: f32, cx: &mut Context<Self>) {
         if let Content::Chart(view) = &mut self.content {
+            if view.sliding != Some(index) && self.raw.contains("\"$") {
+                let Some(param) = view.chart.params.get(index) else { return };
+                let Ok(raw) = serde_json::from_str::<Value>(crate::unfenced(&self.raw)) else {
+                    return;
+                };
+                let spec = &raw["params"][&param.name];
+                if crate::bound(&raw["params"]) || crate::bound(spec) || crate::bound(&spec["value"]) {
+                    BUTTON_DOWN.store(false, Relaxed);
+                    return;
+                }
+            }
+            let Some(&before) = view.values.get(index) else { return };
             view.sliding = Some(index);
             view.slide(index, share);
+            cx.notify();
+            if before != view.values[index] {
+                self.publish_param(index, cx);
+            }
+        }
+    }
+
+    fn slid(&mut self, cx: &mut Context<Self>) {
+        BUTTON_DOWN.store(false, Relaxed);
+        if let Content::Chart(view) = &mut self.content {
+            view.sliding = None;
             cx.notify();
         }
     }
 
-    /// The slider was let go: the new value becomes part of the block.
-    fn slid(&mut self, cx: &mut Context<Self>) {
+    /// Dependent blocks update during a drag, not just on mouse-up.
+    fn publish_param(&mut self, index: usize, cx: &mut Context<Self>) {
         let Content::Chart(view) = &mut self.content else {
             return;
         };
-        let Some(index) = view.sliding.take() else {
-            return;
-        };
-        cx.notify();
         let name = &view.chart.params[index].name;
-        if let Some(body) = with_param(&self.body, name, view.values[index])
-            && body != self.body
+        if let Some(body) = with_param(&self.raw, name, view.values[index])
+            && body != self.raw
         {
-            // The app sends the same body back, which then changes nothing.
-            self.body = body.clone();
+            // Keep formulas in the persisted version of a linked chart.
+            if let Some(resolved) = with_param(&self.body, name, view.values[index]) {
+                self.body = resolved;
+            }
+            self.raw = body.clone();
             cx.emit(BlockEvent::Edited(body));
         }
     }

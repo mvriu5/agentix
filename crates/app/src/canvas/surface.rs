@@ -179,6 +179,7 @@ impl Element for Surface {
         let animate = !cx.reduce_motion();
         let view = self.0.read(cx);
         let board = view.board.read(cx);
+        let linked = board.canvas.blocks.iter().any(|b| !b.connections.is_empty());
         let items = items(board, animate);
         let (busy, touched) = (board.busy(), board.touched.clone());
         let zoom = view.camera.zoom;
@@ -223,6 +224,16 @@ impl Element for Surface {
             let seconds = view.frame.map_or(0.016, |f| (now - f).as_secs_f32().min(0.05));
             moving |= view.camera.step(seconds, animate);
             view.board.read(cx).viewport.set(Some(view.camera.placement_space(covered)));
+            let mut frames = view.board.read(cx).frames.borrow_mut();
+            frames.clear();
+            frames.extend(items.iter().zip(&rects).map(|(item, rect)| {
+                (item.id.clone(), agentix_core::model::Space {
+                    left: rect.x,
+                    top: rect.y,
+                    right: rect.right(),
+                    bottom: rect.bottom(),
+                })
+            }));
         });
 
         // Draw what is in view. Its real height can differ a little at another zoom.
@@ -301,7 +312,7 @@ impl Element for Surface {
                 };
                 let area = Bounds::new(origin, size(px(rect.w * zoom), px(rect.h * zoom)));
                 let moved = items[at].pinned || self.0.read(cx).held(&items[at].id);
-                let fill = if moved { theme::surface() } else { transparent_black() };
+                let fill = if moved || linked { theme::surface() } else { transparent_black() };
                 element.prepaint_at(origin, window, cx);
                 blocks.push(Painted {
                     element,
@@ -370,6 +381,7 @@ impl Element for Surface {
             }
         }
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            super::connections::paint(self.0.read(cx), window, cx);
             for block in &mut prepaint.blocks {
                 window.paint_quad(quad(
                     block.area,

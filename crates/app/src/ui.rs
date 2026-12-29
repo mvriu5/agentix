@@ -6,10 +6,6 @@ use gpui::{
     div, hsla, prelude::*, px, svg,
 };
 
-pub fn selection() -> Hsla {
-    theme::accent().opacity(0.2)
-}
-
 /// Soft shadow for everything that floats above the canvas.
 pub fn shadow() -> Vec<BoxShadow> {
     let layer = |y: f32, blur: f32, alpha: f32| {

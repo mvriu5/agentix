@@ -1,7 +1,7 @@
 //! Shapes, measures and paints the text of an `Input`.
 
-use super::{Input, LINE_HEIGHT};
-use agentix_blocks::theme;
+use super::Input;
+use crate::theme;
 use gpui::{
     App, AvailableSpace, Bounds, DispatchPhase, Element, ElementId, ElementInputHandler, Entity,
     GlobalElementId, Hsla, InspectorElementId, LayoutId, MouseButton, MouseMoveEvent,
@@ -24,10 +24,10 @@ impl Lines {
         marked: Option<Range<usize>>,
         style: &TextStyle,
         width: Option<Pixels>,
+        height: Pixels,
         window: &Window,
     ) -> Self {
         let font_size = style.font_size.to_pixels(window.rem_size());
-        let height = px(LINE_HEIGHT);
         let mut paragraphs = vec![];
         let mut top = px(0.);
         let mut start = 0;
@@ -101,8 +101,7 @@ impl Lines {
             })
     }
 
-    fn selection(&self, range: &Range<usize>, width: Pixels, color: Hsla) -> Vec<PaintQuad> {
-        let height = px(LINE_HEIGHT);
+    fn selection(&self, range: &Range<usize>, width: Pixels, height: Pixels, color: Hsla) -> Vec<PaintQuad> {
         let (Some(a), Some(b)) = (
             self.position(range.start, height),
             self.position(range.end, height),
@@ -133,6 +132,7 @@ pub struct TextElement {
 
 pub struct Prepaint {
     lines: Lines,
+    origin: Point<Pixels>,
     selection: Vec<PaintQuad>,
     caret: Option<PaintQuad>,
 }
@@ -172,12 +172,18 @@ impl Element for TextElement {
         style.size.width = relative(1.).into();
         let (text, color, marked) = self.content(cx);
         let text_style = window.text_style();
+        let input = self.input.read(cx);
+        let embedded = input.binding.is_some();
+        let height = input.line_height;
         let layout = window.request_measured_layout(style, move |known, available, window, _| {
             let width = known.width.or(match available.width {
                 AvailableSpace::Definite(width) => Some(width),
                 _ => None,
             });
-            let lines = Lines::shape(&text, color, marked.clone(), &text_style, width, window);
+            if embedded {
+                return size(width.unwrap_or_default(), height);
+            }
+            let lines = Lines::shape(&text, color, marked.clone(), &text_style, width, height, window);
             size(width.unwrap_or_default(), lines.height)
         });
         (layout, ())
@@ -195,20 +201,24 @@ impl Element for TextElement {
         let (text, color, marked) = self.content(cx);
         let width = bounds.size.width;
         let style = window.text_style();
-        let lines = Lines::shape(&text, color, marked, &style, Some(width), window);
-        let height = px(LINE_HEIGHT);
         let input = self.input.read(cx);
+        let height = input.line_height;
+        let lines = Lines::shape(&text, color, marked, &style, input.binding.is_none().then_some(width), height, window);
         let caret = input.caret();
         let at = lines.position(caret, height).unwrap_or_default();
-        let selection = if input.selected.is_empty() {
+        let mut origin = bounds.origin;
+        if input.binding.is_some() && input.focus.is_focused(window) {
+            origin.x -= (at.x - width + px(2.)).max(px(0.));
+        }
+        let selection = if input.selected.is_empty() || (input.binding.is_some() && !input.focus.is_focused(window)) {
             vec![]
         } else {
-            lines.selection(&input.selected, width, self.selection)
+            lines.selection(&input.selected, width, height, self.selection)
         };
         let caret_quad = (input.selected.is_empty() && !input.caret_hidden).then(|| {
             fill(
                 Bounds::new(
-                    bounds.origin + at + point(px(0.), px(2.)),
+                    origin + at + point(px(0.), px(2.)),
                     size(px(1.5), height - px(4.)),
                 ),
                 theme::text(),
@@ -233,6 +243,7 @@ impl Element for TextElement {
         }
         Prepaint {
             lines,
+            origin,
             selection,
             caret: caret_quad,
         }
@@ -248,7 +259,10 @@ impl Element for TextElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let focus = self.input.read(cx).focus.clone();
+        let input = self.input.read(cx);
+        let focus = input.focus.clone();
+        let height = input.line_height;
+        let bounds = Bounds::new(prepaint.origin, bounds.size);
         window.handle_input(
             &focus,
             ElementInputHandler::new(bounds, self.input.clone()),
@@ -260,7 +274,7 @@ impl Element for TextElement {
         }
         for (_, top, line) in prepaint.lines.paragraphs.iter() {
             let origin = bounds.origin + point(px(0.), *top);
-            let _ = line.paint(origin, px(LINE_HEIGHT), TextAlign::Left, None, window, cx);
+            let _ = line.paint(origin, height, TextAlign::Left, None, window, cx);
         }
         if focus.is_focused(window)
             && let Some(caret) = prepaint.caret.take()

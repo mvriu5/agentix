@@ -14,10 +14,10 @@ const BOTTOM: f32 = 20.;
 /// Distance from the lower edge to the top of the agent pill, for its menu.
 pub const PILL_TOP: f32 = BOTTOM + 46.;
 
-const EXAMPLES: [&str; 3] = [
-    "Sinuskurve mit Reglern",
-    "Solar und Wind im Vergleich",
-    "So funktioniert ein Kühlschrank",
+const EXAMPLES: [(&str, &str); 3] = [
+    ("Interaktiver Rechner", "Baue einen Projektkostenrechner mit Tagessatz, einem Regler für Arbeitstage und einem Rabatt. Verknüpfe die Eingaben mit der Gesamtsumme und einem Diagramm."),
+    ("Projekt planen", "Plane einen Website-Launch als Kanban mit Aufgaben zum Verschieben. Ergänze daneben eine Zeitleiste mit den Meilensteinen."),
+    ("3D-Modell erkunden", "Erstelle ein drehbares 3D-Modell mit einer Sonne und drei kreisenden Planeten. Erkläre daneben die Umlaufzeiten."),
 ];
 
 pub fn width(window: &Window) -> f32 {
@@ -291,7 +291,7 @@ impl Shell {
         if !board.canvas.blocks.is_empty() || !self.input.read(cx).text().is_empty() {
             return None;
         }
-        let chips = EXAMPLES.iter().enumerate().map(|(at, text)| {
+        let chips = EXAMPLES.iter().enumerate().map(|(at, (label, text))| {
             ui::button(("example", at))
                 .h(px(30.))
                 .px(px(11.))
@@ -299,7 +299,7 @@ impl Shell {
                 .border_color(theme::border())
                 .bg(theme::surface())
                 .hover(|el| el.bg(theme::subtle()).text_color(theme::text()))
-                .child(*text)
+                .child(*label)
                 .on_click(cx.listener(move |shell, _, window, cx| {
                     shell.input.update(cx, |input, cx| input.set_text(text, cx));
                     window.focus(&shell.input.focus_handle(cx), cx);

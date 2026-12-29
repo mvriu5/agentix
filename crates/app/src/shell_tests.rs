@@ -13,8 +13,6 @@ struct Window {
 
 /// Opens a canvas with two charts next to each other and a text below.
 fn open(cx: &mut TestAppContext) -> (Window, &mut VisualTestContext) {
-    let temp = Temp::new();
-    let store = Arc::new(temp.store());
     let block = |id: &str, width| Block {
         id: id.into(),
         title: Some(id.to_uppercase()),
@@ -22,10 +20,16 @@ fn open(cx: &mut TestAppContext) -> (Window, &mut VisualTestContext) {
         body: "Inhalt".into(),
         ..Default::default()
     };
+    open_blocks(cx, vec![block("a", Width::Half), block("b", Width::Half), block("c", Width::Full)])
+}
+
+fn open_blocks(cx: &mut TestAppContext, blocks: Vec<Block>) -> (Window, &mut VisualTestContext) {
+    let temp = Temp::new();
+    let store = Arc::new(temp.store());
     let document = Document {
         canvas: Canvas {
             title: Some("Test".into()),
-            blocks: vec![block("a", Width::Half), block("b", Width::Half), block("c", Width::Full)],
+            blocks,
         },
         ..Default::default()
     };
@@ -76,6 +80,33 @@ fn drag(from: Point<Pixels>, to: Point<Pixels>, cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
+fn editing_one_form_does_not_type_into_the_composer_or_a_sibling(cx: &mut TestAppContext) {
+    let form = |id: &str| Block {
+        id: id.into(),
+        kind: agentix_core::model::Kind::Form,
+        width: Width::Half,
+        body: r#"{"fields":[{"id":"name","type":"text"}],"values":{"name":"A"}}"#.into(),
+        ..Default::default()
+    };
+    let note = Block {
+        id: "summary".into(),
+        body: "{{left.values.name}} + {{right.values.name}}".into(),
+        ..Default::default()
+    };
+    let (t, cx) = open_blocks(cx, vec![form("left"), form("right"), note]);
+    cx.simulate_click(at(80., 40.), Modifiers::none());
+    cx.simulate_keystrokes("ctrl-a a b");
+    cx.simulate_click(at(700., 40.), Modifiers::none());
+    cx.simulate_keystrokes("ctrl-a c d");
+    assert!(t.text(cx).is_empty());
+    assert!(t.selected(cx).is_empty());
+    t.board(cx, |board| {
+        let visible = agentix_core::bindings::resolve(&board.canvas);
+        assert_eq!(visible[2].body, "ab + cd");
+    });
+}
+
+#[gpui::test]
 fn clicks_select_blocks(cx: &mut TestAppContext) {
     let (t, cx) = open(cx);
     cx.simulate_click(at(20., 20.), Modifiers::none());
@@ -89,6 +120,36 @@ fn clicks_select_blocks(cx: &mut TestAppContext) {
     cx.simulate_click(at(20., 20.), Modifiers::none());
     cx.simulate_click(at(1000., 400.), Modifiers::none());
     assert!(t.selected(cx).is_empty());
+}
+
+#[gpui::test]
+fn groups_move_together_and_alt_targets_one_member(cx: &mut TestAppContext) {
+    let (t, cx) = open(cx);
+    t.shell.update_in(cx, |shell, _, cx| {
+        shell.board.update(cx, |board, cx| {
+            for block in &mut board.canvas.blocks[..2] {
+                block.group = Some("pair".into());
+            }
+            board.canvas.blocks[0].connections.push("b".into());
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_click(at(20., 20.), Modifiers::none());
+    assert_eq!(t.selected(cx), ["b", "a"]);
+    cx.simulate_click(at(700., 20.), Modifiers::control());
+    assert!(t.selected(cx).is_empty());
+    drag(at(20., 20.), at(120., 320.), cx);
+    assert_eq!(t.pin("a", cx), Some((100., 300., None)));
+    assert_eq!(t.pin("b", cx), Some((716., 300., None)));
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(t.pin("a", cx), None);
+    assert_eq!(t.pin("b", cx), None);
+    cx.simulate_click(at(20., 20.), Modifiers::alt());
+    assert_eq!(t.selected(cx), ["a"]);
+    drag(at(20., 20.), at(120., 320.), cx);
+    assert_eq!(t.pin("a", cx), Some((100., 300., None)));
+    assert_eq!(t.pin("b", cx), None);
 }
 
 #[gpui::test]
