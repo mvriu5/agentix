@@ -19,6 +19,9 @@ macro_rules! icons {
 }
 
 icons! {
+"mic": r#"<rect x="5.5" y="1" width="5" height="9" rx="2.5"/><path d="M3 7a5 5 0 0 0 10 0M8 12v3"/>"#,
+"atlas": r#"<path d="M1 3l5-2 4 2 5-2v12l-5 2-4-2-5 2zM6 1v12M10 3v12"/>"#,
+"tools": r#"<path d="M1 6V2h4M11 2h4v4M15 10v4h-4M5 14H1v-4"/><circle cx="8" cy="8" r="2"/>"#,
     "alert": r#"<circle cx="8" cy="8" r="6.25"/><path d="M8 5v3.5M8 11v.01"/>"#,
     "check": r#"<path d="m3.5 8.5 3 3 6-7"/>"#,
     "chevron": r#"<path d="m4.5 6.5 3.5 3.5 3.5-3.5"/>"#,

@@ -34,6 +34,14 @@ enum State {
 }
 
 impl BlockView {
+    /// Share the already decoded frame without opening a path or requesting a URL again.
+    pub fn export_image(&self) -> Option<Arc<RenderImage>> {
+        match &self.content {
+            Content::Image(ImageView { state: State::Ready(image), .. }) => Some(image.clone()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn read_image(&mut self, json: &Value, cx: &mut Context<Self>) -> Result<(), String> {
         let text = |key: &str| json.get(key).and_then(Value::as_str).unwrap_or_default().trim();
         let src = text("src");

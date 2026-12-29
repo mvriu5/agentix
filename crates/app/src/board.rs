@@ -153,7 +153,10 @@ impl Board {
     fn sync(&mut self, block: &Block, raw: &str, cx: &mut Context<Self>) {
         let id = &block.id;
         if let Some(slot) = self.slots.get_mut(id) {
-            if slot.view.update(cx, |view, cx| view.set_resolved(block, raw, cx)) {
+            if slot
+                .view
+                .update(cx, |view, cx| view.set_resolved(block, raw, cx))
+            {
                 slot.revision += 1;
             }
             return;
@@ -193,7 +196,11 @@ impl Board {
             return;
         }
         // A slider drag or a burst of keystrokes is one history entry.
-        if !self.busy() {
+        if !self.busy()
+            && self
+                .block(id)
+                .is_some_and(|b| b.kind != agentix_core::model::Kind::Live)
+        {
             let continuous = self.last_input.as_ref().is_some_and(|(key, time)| {
                 key == id && time.elapsed() < Duration::from_millis(650)
             });
@@ -283,9 +290,12 @@ impl Board {
             provider,
             model: prefs.model().cloned(),
             system: agentix_core::GUIDE.to_owned(),
-            prompt: format!("{}\n\n{}", self.canvas.describe_spatial(
-                &selected, &self.frames.borrow(), self.viewport.get(),
-            ), message.text),
+            prompt: format!(
+                "{}\n\n{}",
+                self.canvas
+                    .describe_spatial(&selected, &self.frames.borrow(), self.viewport.get(),),
+                message.text
+            ),
             session: session.filter(|s| s.fits(&cwd)).map(|s| s.id.clone()),
             cwd: cwd.clone(),
         };
@@ -383,7 +393,8 @@ impl Board {
             let space = self.viewport.get();
             let changed = self.canvas.apply_spatial(op, &self.frames.borrow(), space);
             for id in changed {
-                if self.canvas.blocks.len() > count && !self.slots.contains_key(&id)
+                if self.canvas.blocks.len() > count
+                    && !self.slots.contains_key(&id)
                     && let Some(block) = self.block_mut(&id)
                 {
                     block.space = space;

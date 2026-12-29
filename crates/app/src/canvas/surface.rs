@@ -54,9 +54,10 @@ pub struct Prepaint {
 fn items(board: &Board, animate: bool) -> Vec<Item> {
     let blocks = board.canvas.blocks.iter().filter_map(|block| {
         let slot = board.slots.get(&block.id)?;
-        let age = slot.born.filter(|_| animate).map_or(1., |born| {
-            (born.elapsed().as_secs_f32() / FADE).min(1.)
-        });
+        let age = slot
+            .born
+            .filter(|_| animate)
+            .map_or(1., |born| (born.elapsed().as_secs_f32() / FADE).min(1.));
         Some(Item {
             id: block.id.clone(),
             title: block.title.clone().map(SharedString::from),
@@ -87,7 +88,13 @@ fn grip() -> AnyElement {
 }
 
 /// Lays a block out at its width and returns it with its height in canvas pixels.
-fn measure(item: &Item, width: f32, zoom: f32, window: &mut Window, cx: &mut App) -> (AnyElement, f32) {
+fn measure(
+    item: &Item,
+    width: f32,
+    zoom: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> (AnyElement, f32) {
     let width = px(width * zoom);
     let mut element = div()
         .w(width)
@@ -179,7 +186,11 @@ impl Element for Surface {
         let animate = !cx.reduce_motion();
         let view = self.0.read(cx);
         let board = view.board.read(cx);
-        let linked = board.canvas.blocks.iter().any(|b| !b.connections.is_empty());
+        let linked = board
+            .canvas
+            .blocks
+            .iter()
+            .any(|b| !b.connections.is_empty());
         let items = items(board, animate);
         let (busy, touched) = (board.busy(), board.touched.clone());
         let zoom = view.camera.zoom;
@@ -190,9 +201,12 @@ impl Element for Surface {
         let mut elements: Vec<Option<AnyElement>> = (0..items.len()).map(|_| None).collect();
         let mut rects = arrange(&cells, |at, width| {
             let item = &items[at];
-            let known = self.0.read(cx).heights.get(&item.id).filter(|known| {
-                known.revision == item.revision && known.width == width
-            });
+            let known = self
+                .0
+                .read(cx)
+                .heights
+                .get(&item.id)
+                .filter(|known| known.revision == item.revision && known.width == width);
             if let Some(known) = known {
                 known.height
             } else {
@@ -210,7 +224,11 @@ impl Element for Surface {
             let block = touched
                 .filter(|_| view.follow)
                 .and_then(|id| items.iter().position(|item| item.id == id));
-            if let Some(at) = block {
+            if let Some(id) = &view.slide {
+                if let Some(at) = items.iter().position(|item| &item.id == id) {
+                    view.camera.focus(rects[at], 78., 1.65);
+                }
+            } else if let Some(at) = block {
                 view.camera.reveal(&rects[at], covered);
             } else if !busy {
                 view.follow = false;
@@ -220,19 +238,35 @@ impl Element for Surface {
                 ..Default::default()
             };
             let content = rects.iter().fold(column, |all, rect| all.union(rect));
-            view.camera.clamp(&content, covered);
-            let seconds = view.frame.map_or(0.016, |f| (now - f).as_secs_f32().min(0.05));
+            if view.slide.is_none() {
+                view.camera.clamp(&content, covered);
+            }
+            let seconds = view
+                .frame
+                .map_or(0.016, |f| (now - f).as_secs_f32().min(0.05));
             moving |= view.camera.step(seconds, animate);
-            view.board.read(cx).viewport.set(Some(view.camera.placement_space(covered)));
+            if view.camera.zoom != zoom {
+                let view = cx.entity();
+                cx.defer(move |cx| view.update(cx, |v, cx| v.zoomed(cx)));
+            }
+            if view.slide.is_none() {
+                view.board
+                    .read(cx)
+                    .viewport
+                    .set(Some(view.camera.placement_space(covered)));
+            }
             let mut frames = view.board.read(cx).frames.borrow_mut();
             frames.clear();
             frames.extend(items.iter().zip(&rects).map(|(item, rect)| {
-                (item.id.clone(), agentix_core::model::Space {
-                    left: rect.x,
-                    top: rect.y,
-                    right: rect.right(),
-                    bottom: rect.bottom(),
-                })
+                (
+                    item.id.clone(),
+                    agentix_core::model::Space {
+                        left: rect.x,
+                        top: rect.y,
+                        right: rect.right(),
+                        bottom: rect.bottom(),
+                    },
+                )
             }));
         });
 
@@ -251,7 +285,9 @@ impl Element for Surface {
 
         // Blocks glide to a new place instead of jumping there.
         self.0.update(cx, |view, _| {
-            let seconds = view.frame.map_or(0.016, |f| (now - f).as_secs_f32().min(0.05));
+            let seconds = view
+                .frame
+                .map_or(0.016, |f| (now - f).as_secs_f32().min(0.05));
             let t = 1. - (-seconds * 18.).exp();
             let mut shown = std::mem::take(&mut view.shown);
             view.heights.clear();
@@ -276,13 +312,19 @@ impl Element for Surface {
             shown.clear();
             view.frame = moving.then_some(now);
         });
+        if moving && self.0.read(cx).map_open {
+            let v = self.0.clone();
+            cx.defer(move |cx| v.update(cx, |_, cx| cx.notify()));
+        }
         if moving {
             window.request_animation_frame();
         }
 
         // Pinned blocks lie on top of the flow, the ones in hand on top of everything.
         let view = self.0.read(cx);
-        let mut order: Vec<_> = (0..items.len()).collect();
+        let mut order: Vec<_> = (0..items.len())
+            .filter(|&i| view.slide.as_ref().is_none_or(|id| id == &items[i].id))
+            .collect();
         order.sort_by_key(|&at| (view.held(&items[at].id), items[at].pinned));
         let painted: Vec<_> = order
             .iter()
@@ -290,69 +332,82 @@ impl Element for Surface {
             .collect();
         self.0.update(cx, |view, _| view.rects = painted);
 
-        let (blocks, toolbar, grip) = window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            let mut blocks = vec![];
-            for &at in &order {
-                let (item, rect) = (&items[at], &rects[at]);
-                let Some(mut element) = elements[at].take() else {
-                    continue;
-                };
-                if !rect.grow(FRAME).intersects(&visible) {
-                    continue;
+        let (blocks, toolbar, grip) =
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                let mut blocks = vec![];
+                for &at in &order {
+                    let (item, rect) = (&items[at], &rects[at]);
+                    let Some(mut element) = elements[at].take() else {
+                        continue;
+                    };
+                    if !rect.grow(FRAME).intersects(&visible) {
+                        continue;
+                    }
+                    let view = self.0.read(cx);
+                    let rise = point(px(0.), px(10. * (1. - item.age)));
+                    let origin = window.pixel_snap_point(view.origin(rect) + rise);
+                    let color = if view.slide.is_some() {
+                        None
+                    } else if item.selected {
+                        Some(theme::accent())
+                    } else if view.hovered.as_ref() == Some(&item.id) {
+                        Some(theme::border())
+                    } else {
+                        None
+                    };
+                    let area = Bounds::new(origin, size(px(rect.w * zoom), px(rect.h * zoom)));
+                    let moved = items[at].pinned || self.0.read(cx).held(&items[at].id);
+                    let fill = if moved || linked {
+                        theme::surface()
+                    } else {
+                        transparent_black()
+                    };
+                    element.prepaint_at(origin, window, cx);
+                    blocks.push(Painted {
+                        element,
+                        area: area.dilate(px(FRAME * zoom)),
+                        fill,
+                        border: color.unwrap_or(transparent_black()),
+                    });
                 }
-                let view = self.0.read(cx);
-                let rise = point(px(0.), px(10. * (1. - item.age)));
-                let origin = window.pixel_snap_point(view.origin(rect) + rise);
-                let color = if item.selected {
-                    Some(theme::accent())
-                } else if view.hovered.as_ref() == Some(&item.id) {
-                    Some(theme::border())
-                } else {
-                    None
-                };
-                let area = Bounds::new(origin, size(px(rect.w * zoom), px(rect.h * zoom)));
-                let moved = items[at].pinned || self.0.read(cx).held(&items[at].id);
-                let fill = if moved || linked { theme::surface() } else { transparent_black() };
-                element.prepaint_at(origin, window, cx);
-                blocks.push(Painted {
-                    element,
-                    area: area.dilate(px(FRAME * zoom)),
-                    fill,
-                    border: color.unwrap_or(transparent_black()),
-                });
-            }
 
-            // One toolbar for the whole selection, at the block chosen last.
-            let last = self.0.read(cx).board.read(cx).selected.last().cloned();
-            let at = items.iter().position(|item| Some(&item.id) == last.as_ref());
-            let resting = self.0.read(cx).gesture == super::Gesture::None;
-            let in_view = |at: &usize| rects[*at].grow(FRAME).intersects(&visible);
-            let toolbar = at.filter(|at| resting && in_view(at)).map(|at| {
-                let mut toolbar = self.toolbar(&items[at], cx);
-                let space = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
-                let area = toolbar.layout_as_root(space, window, cx);
-                let frame = rects[at].grow(FRAME);
-                let view = self.0.read(cx);
-                let corner = view.origin(&Rect {
-                    x: frame.right(),
-                    ..frame
+                // One toolbar for the whole selection, at the block chosen last.
+                let last = self.0.read(cx).board.read(cx).selected.last().cloned();
+                let at = items
+                    .iter()
+                    .position(|item| Some(&item.id) == last.as_ref());
+                let resting = self.0.read(cx).slide.is_none()
+                    && self.0.read(cx).gesture == super::Gesture::None;
+                let in_view = |at: &usize| rects[*at].grow(FRAME).intersects(&visible);
+                let toolbar = at.filter(|at| resting && in_view(at)).map(|at| {
+                    let mut toolbar = self.toolbar(&items[at], cx);
+                    let space = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
+                    let area = toolbar.layout_as_root(space, window, cx);
+                    let frame = rects[at].grow(FRAME);
+                    let view = self.0.read(cx);
+                    let corner = view.origin(&Rect {
+                        x: frame.right(),
+                        ..frame
+                    });
+                    let x = (corner.x - area.width).min(bounds.right() - area.width - px(8.));
+                    let y = (corner.y - area.height - px(6.)).max(bounds.top() + px(4.));
+                    toolbar.prepaint_at(point(x.max(bounds.left() + px(8.)), y), window, cx);
+                    toolbar
                 });
-                let x = (corner.x - area.width).min(bounds.right() - area.width - px(8.));
-                let y = (corner.y - area.height - px(6.)).max(bounds.top() + px(4.));
-                toolbar.prepaint_at(point(x.max(bounds.left() + px(8.)), y), window, cx);
-                toolbar
+                let view = self.0.read(cx);
+                let hovered = view
+                    .rects
+                    .iter()
+                    .find(|(id, _)| Some(id) == view.hovered.as_ref());
+                let place = hovered.map(|(_, rect)| view.origin(&view.grip(rect)));
+                let grip = place.filter(|_| resting).map(|place| {
+                    let mut grip = grip();
+                    let space = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
+                    grip.prepaint_as_root(place, space, window, cx);
+                    grip
+                });
+                (blocks, toolbar, grip)
             });
-            let view = self.0.read(cx);
-            let hovered = view.rects.iter().find(|(id, _)| Some(id) == view.hovered.as_ref());
-            let place = hovered.map(|(_, rect)| view.origin(&view.grip(rect)));
-            let grip = place.filter(|_| resting).map(|place| {
-                let mut grip = grip();
-                let space = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
-                grip.prepaint_as_root(place, space, window, cx);
-                grip
-            });
-            (blocks, toolbar, grip)
-        });
         Prepaint {
             hitbox,
             blocks,
@@ -372,7 +427,9 @@ impl Element for Surface {
         cx: &mut App,
     ) {
         // Listeners registered later hear events first, so blocks can keep them.
-        self.listen(&prepaint.hitbox, window);
+        if self.0.read(cx).slide.is_none() {
+            self.listen(&prepaint.hitbox, window);
+        }
         if let Some(cursor) = self.0.read(cx).cursor() {
             if self.0.read(cx).gesture == super::Gesture::None {
                 window.set_cursor_style(cursor, &prepaint.hitbox);
@@ -381,7 +438,9 @@ impl Element for Surface {
             }
         }
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            super::connections::paint(self.0.read(cx), window, cx);
+            if self.0.read(cx).slide.is_none() {
+                super::connections::paint(self.0.read(cx), window, cx);
+            }
             for block in &mut prepaint.blocks {
                 window.paint_quad(quad(
                     block.area,

@@ -20,7 +20,14 @@ fn open(cx: &mut TestAppContext) -> (Window, &mut VisualTestContext) {
         body: "Inhalt".into(),
         ..Default::default()
     };
-    open_blocks(cx, vec![block("a", Width::Half), block("b", Width::Half), block("c", Width::Full)])
+    open_blocks(
+        cx,
+        vec![
+            block("a", Width::Half),
+            block("b", Width::Half),
+            block("c", Width::Full),
+        ],
+    )
 }
 
 fn open_blocks(cx: &mut TestAppContext, blocks: Vec<Block>) -> (Window, &mut VisualTestContext) {
@@ -57,7 +64,8 @@ fn at(x: f32, y: f32) -> Point<Pixels> {
 
 impl Window {
     fn board<R>(&self, cx: &mut VisualTestContext, read: impl FnOnce(&Board) -> R) -> R {
-        self.shell.read_with(cx, |shell, cx| read(shell.board.read(cx)))
+        self.shell
+            .read_with(cx, |shell, cx| read(shell.board.read(cx)))
     }
     fn selected(&self, cx: &mut VisualTestContext) -> Vec<String> {
         self.board(cx, |board| board.selected.clone())
@@ -67,7 +75,8 @@ impl Window {
         pin.map(|pin| (pin.x, pin.y, pin.w))
     }
     fn text(&self, cx: &mut VisualTestContext) -> String {
-        self.shell.read_with(cx, |shell, cx| shell.input.read(cx).text().to_owned())
+        self.shell
+            .read_with(cx, |shell, cx| shell.input.read(cx).text().to_owned())
     }
 }
 
@@ -224,9 +233,13 @@ fn a_new_canvas_leaves_the_old_one_saved(cx: &mut TestAppContext) {
     cx.simulate_click(at(20., 20.), Modifiers::none());
     cx.simulate_keystrokes("delete ctrl-n");
     assert!(t.board(cx, |b| b.canvas.blocks.is_empty()));
-    let store = t.shell.read_with(cx, |shell, cx| shell.prefs.read(cx).store.clone());
+    let store = t
+        .shell
+        .read_with(cx, |shell, cx| shell.prefs.read(cx).store.clone());
     assert_eq!(store.load("1").unwrap().canvas.blocks.len(), 2);
-    t.shell.update_in(cx, |shell, window, cx| shell.open(Some("1".into()), window, cx));
+    t.shell.update_in(cx, |shell, window, cx| {
+        shell.open(Some("1".into()), window, cx)
+    });
     assert_eq!(t.board(cx, |b| b.canvas.blocks.len()), 2);
 }
 
@@ -235,7 +248,9 @@ fn closing_the_window_saves_the_last_change(cx: &mut TestAppContext) {
     let (t, cx) = open(cx);
     cx.simulate_click(at(20., 20.), Modifiers::none());
     cx.simulate_keystrokes("delete");
-    let store = t.shell.read_with(cx, |shell, cx| shell.prefs.read(cx).store.clone());
+    let store = t
+        .shell
+        .read_with(cx, |shell, cx| shell.prefs.read(cx).store.clone());
     assert_eq!(store.load("1").unwrap().canvas.blocks.len(), 3);
     assert!(cx.simulate_close());
     assert_eq!(store.load("1").unwrap().canvas.blocks.len(), 2);
@@ -244,7 +259,9 @@ fn closing_the_window_saves_the_last_change(cx: &mut TestAppContext) {
 #[gpui::test]
 fn dragging_over_text_selects_it_and_the_grip_moves_the_block(cx: &mut TestAppContext) {
     let (t, cx) = open(cx);
-    let top = t.shell.read_with(cx, |shell, cx| shell.canvas.read(cx).top_of("c"));
+    let top = t
+        .shell
+        .read_with(cx, |shell, cx| shell.canvas.read(cx).top_of("c"));
     drag(at(5., top + 40.), at(60., top + 40.), cx);
     assert_eq!(t.pin("c", cx), None);
     assert!(t.selected(cx).is_empty());
@@ -252,4 +269,51 @@ fn dragging_over_text_selects_it_and_the_grip_moves_the_block(cx: &mut TestAppCo
     assert_eq!(t.selected(cx), ["c"]);
     drag(at(-10., top + 10.), at(90., top + 60.), cx);
     assert_eq!(t.pin("c", cx), Some((100., top + 50., None)));
+}
+
+#[gpui::test]
+fn map_toggles_only_on_click_and_slides_restore_the_composer(cx: &mut TestAppContext) {
+    let (t, cx) = open(cx);
+    let map = point(px(1261.), px(860.));
+    let visible =
+        |cx: &mut VisualTestContext| t.shell.read_with(cx, |s, cx| s.canvas.read(cx).map_open);
+    cx.simulate_mouse_move(map, None, Modifiers::none());
+    assert!(!visible(cx));
+    cx.simulate_click(map, Modifiers::none());
+    assert!(visible(cx));
+    cx.simulate_click(map, Modifiers::none());
+    assert!(!visible(cx));
+    t.shell.update_in(cx, |s, w, cx| s.advance(0, w, cx));
+    cx.run_until_parked();
+    let slide = |cx: &mut VisualTestContext| {
+        t.shell
+            .read_with(cx, |s, cx| s.canvas.read(cx).slide.clone())
+    };
+    assert_eq!(slide(cx).as_deref(), Some("a"));
+    cx.simulate_keystrokes("right");
+    assert_eq!(slide(cx).as_deref(), Some("b"));
+    cx.simulate_keystrokes("left escape x");
+    assert_eq!(slide(cx), None);
+    assert_eq!(t.text(cx), "x");
+}
+
+#[gpui::test]
+fn variant_selection_updates_bound_text_and_undo(cx: &mut TestAppContext) {
+    let choices=Block{id:"plan".into(),kind:agentix_core::model::Kind::Variants,width:Width::Full,body:r#"{"options":[{"label":"A","detail":"One","value":"short"},{"label":"B","detail":"Two","value":"long"}],"selected":null}"#.into(),..Default::default()};
+    let note = Block {
+        id: "out".into(),
+        body: "Choice {{plan.selected}}".into(),
+        ..Default::default()
+    };
+    let (t, cx) = open_blocks(cx, vec![choices, note]);
+    cx.simulate_click(at(830., 42.), Modifiers::none());
+    assert_eq!(
+        t.board(cx, |b| agentix_core::bindings::resolve(&b.canvas)[1]
+            .body
+            .clone()),
+        "Choice long"
+    );
+    assert!(t.selected(cx).is_empty());
+    cx.simulate_keystrokes("ctrl-z");
+    assert!(t.board(cx, |b| b.block("plan").unwrap().body.contains("null")));
 }

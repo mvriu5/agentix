@@ -15,9 +15,18 @@ const BOTTOM: f32 = 20.;
 pub const PILL_TOP: f32 = BOTTOM + 46.;
 
 const EXAMPLES: [(&str, &str); 3] = [
-    ("Interaktiver Rechner", "Baue einen Projektkostenrechner mit Tagessatz, einem Regler für Arbeitstage und einem Rabatt. Verknüpfe die Eingaben mit der Gesamtsumme und einem Diagramm."),
-    ("Projekt planen", "Plane einen Website-Launch als Kanban mit Aufgaben zum Verschieben. Ergänze daneben eine Zeitleiste mit den Meilensteinen."),
-    ("3D-Modell erkunden", "Erstelle ein drehbares 3D-Modell mit einer Sonne und drei kreisenden Planeten. Erkläre daneben die Umlaufzeiten."),
+    (
+        "Interaktiver Rechner",
+        "Baue einen Projektkostenrechner mit Tagessatz, einem Regler für Arbeitstage und einem Rabatt. Verknüpfe die Eingaben mit der Gesamtsumme und einem Diagramm.",
+    ),
+    (
+        "Projekt planen",
+        "Plane einen Website-Launch als Kanban mit Aufgaben zum Verschieben. Ergänze daneben eine Zeitleiste mit den Meilensteinen.",
+    ),
+    (
+        "3D-Modell erkunden",
+        "Erstelle ein drehbares 3D-Modell mit einer Sonne und drei kreisenden Planeten. Erkläre daneben die Umlaufzeiten.",
+    ),
 ];
 
 pub fn width(window: &Window) -> f32 {
@@ -54,6 +63,19 @@ impl Shell {
                     .flex_col()
                     .gap(px(8.))
                     .child(measure.absolute().size_full())
+                    .when_some(self.notice.clone(), |d, msg| {
+                        d.child(
+                            ui::button("notice")
+                                .bg(theme::surface())
+                                .p_2()
+                                .rounded_lg()
+                                .child(msg)
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.notice = None;
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .children(self.notices(cx))
                     .child(self.field(cx)),
             )
@@ -94,7 +116,12 @@ impl Shell {
                     .px(px(8.))
                     .pb(px(8.))
                     .child(self.pill(cx))
-                    .child(self.send_button(cx)),
+                    .child({
+                        let row = div().flex().items_center().gap(px(6.));
+                        #[cfg(windows)]
+                        let row = row.child(self.microphone(cx));
+                        row.child(self.send_button(cx))
+                    }),
             )
     }
 

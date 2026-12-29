@@ -1,6 +1,7 @@
 //! Shows a board: moving around on it, and selecting, dragging and resizing blocks.
 
 mod connections;
+mod navigation;
 mod surface;
 
 use crate::{
@@ -12,9 +13,9 @@ use crate::{
 use agentix_blocks::theme;
 use agentix_core::model::{Kind, Pin};
 use gpui::{
-    App, Bounds, Context, CursorStyle, Entity, FocusHandle, Focusable, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollDelta, ScrollEvent, Subscription, Window,
-    div, point, prelude::*, px,
+    App, Bounds, Context, CursorStyle, Entity, FocusHandle, Focusable, MouseButton, MouseDownEvent,
+    MouseMoveEvent, Pixels, Point, ScrollDelta, ScrollEvent, Subscription, Window, div, point,
+    prelude::*, px,
 };
 use std::{cell::Cell, collections::HashMap, rc::Rc, time::Instant};
 use surface::Surface;
@@ -38,12 +39,23 @@ enum Gesture {
     #[default]
     None,
     /// Pressed on empty space: moves the view, or clears the selection if it stays put.
-    Pan { moved: bool },
+    Pan {
+        moved: bool,
+    },
     /// Pressed on a block without having moved yet.
-    Press { id: String, add: bool, single: bool },
+    Press {
+        id: String,
+        add: bool,
+        single: bool,
+    },
     /// Block ids with their distance to the mouse, in canvas pixels.
-    Move { blocks: Vec<(String, f32, f32, Option<f32>)> },
-    Resize { id: String, started: bool },
+    Move {
+        blocks: Vec<(String, f32, f32, Option<f32>)>,
+    },
+    Resize {
+        id: String,
+        started: bool,
+    },
 }
 
 /// The part of a block below the mouse.
@@ -71,6 +83,9 @@ pub struct CanvasView {
     covered: Rc<Cell<f32>>,
     /// Scroll along with what the agent writes.
     follow: bool,
+    pub(crate) map_open: bool,
+    pub slide: Option<String>,
+    saved: Option<Camera>,
     gesture: Gesture,
     start: Point<Pixels>,
     last: Point<Pixels>,
@@ -127,6 +142,9 @@ impl CanvasView {
             camera,
             covered,
             follow: busy,
+            map_open: false,
+            slide: None,
+            saved: None,
             gesture: Gesture::None,
             start: Point::default(),
             last: Point::default(),
@@ -163,6 +181,7 @@ impl CanvasView {
     }
 
     pub fn zoom_reset(&mut self, cx: &mut Context<Self>) {
+        self.follow = false;
         self.camera.fit();
         self.zoomed(cx);
     }
@@ -243,7 +262,10 @@ impl CanvasView {
         if e.button == MouseButton::Left
             && let Some((id, Zone::Body)) = &hit
             && let Some(block) = self.board.read(cx).block(id)
-            && !matches!(block.kind, Kind::Text | Kind::Chart | Kind::Stats | Kind::Image | Kind::Svg)
+            && !matches!(
+                block.kind,
+                Kind::Text | Kind::Chart | Kind::Stats | Kind::Image | Kind::Svg
+            )
             && let Some(rect) = self.rect(id)
         {
             let (x, y) = self.canvas_point(e.position);
@@ -471,6 +493,8 @@ impl Render for CanvasView {
             .size_full()
             .bg(theme::surface())
             .text_color(theme::text())
+            .relative()
             .child(Surface(cx.entity()))
+            .when(self.slide.is_none(), |d| d.child(self.map(cx)))
     }
 }

@@ -7,6 +7,9 @@ mod canvas;
 mod composer;
 #[cfg(debug_assertions)]
 mod debug;
+#[cfg(windows)]
+mod dictation;
+mod export;
 mod history;
 mod icons;
 mod input;
@@ -16,12 +19,12 @@ mod prefs;
 mod shell;
 mod source;
 mod store;
+mod studio;
 mod titlebar;
 mod ui;
 
 use gpui::{
-    App, AppContext, Bounds, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, point, px,
-    size,
+    App, AppContext, Bounds, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
 };
 use shell::Shell;
 use std::{borrow::Cow, sync::Arc};

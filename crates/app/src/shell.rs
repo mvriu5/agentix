@@ -68,6 +68,10 @@ pub struct Shell {
     pub canvas: Entity<CanvasView>,
     pub input: Entity<Input>,
     pub menu: Menu,
+    pub tools: bool,
+    pub notice: Option<String>,
+    #[cfg(windows)]
+    pub recording: Option<crate::dictation::Recording>,
     /// Canvases that are not shown while their agent still writes.
     pub background: Vec<Entity<Board>>,
     /// Height the composer covers at the bottom of the canvas.
@@ -92,9 +96,8 @@ impl Shell {
         let board = cx.new(|cx| Board::new(id, document, prefs.clone(), cx));
         let input = cx.new(|cx| Input::new("Was möchtest du sehen?", true, cx));
         let covered = Rc::new(Cell::new(150.));
-        let canvas = cx.new(|cx| {
-            CanvasView::new(board.clone(), input.clone(), covered.clone(), window, cx)
-        });
+        let canvas =
+            cx.new(|cx| CanvasView::new(board.clone(), input.clone(), covered.clone(), window, cx));
         window.focus(&input.focus_handle(cx), cx);
         // The shell is gone with its window, so quitting would come too late to save.
         let shell = cx.weak_entity();
@@ -130,6 +133,10 @@ impl Shell {
             canvas,
             input,
             menu: Menu::None,
+            tools: false,
+            notice: None,
+            #[cfg(windows)]
+            recording: None,
             background: vec![],
             covered,
             board_events,
@@ -150,6 +157,11 @@ impl Shell {
     }
 
     pub fn submit(&mut self, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        {
+            self.recording = None;
+        }
+        self.notice = None;
         let text = self.input.read(cx).text().trim().to_owned();
         if text.is_empty() {
             return;
@@ -160,6 +172,12 @@ impl Shell {
 
     /// Shows another canvas. The current one keeps working if its agent still writes.
     pub fn open(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.tools = false;
+        #[cfg(windows)]
+        {
+            self.recording = None;
+        }
+        self.notice = None;
         self.menu = Menu::None;
         window.focus(&self.input.focus_handle(cx), cx);
         if id.as_ref() == Some(&self.board.read(cx).id) {
@@ -231,6 +249,16 @@ impl Shell {
     }
 
     fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        if self.recording.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.tools {
+            self.tools = false;
+            cx.notify();
+            return;
+        }
         if self.menu.is_open() {
             self.close_menu(window, cx);
         } else {
@@ -302,6 +330,37 @@ impl Render for Shell {
             shell.toggle_canvases(window, cx);
         });
         let canvas = AnyView::from(self.canvas.clone());
+        if self.canvas.read(cx).slide.is_some() {
+            return div()
+                .size_full()
+                .relative()
+                .font_family(theme::FONT)
+                .bg(theme::surface())
+                .text_color(theme::text())
+                .on_key_down(cx.listener(
+                    |s, e: &KeyDownEvent, w, cx| match e.keystroke.key.as_str() {
+                        "escape" => s.end_show(w, cx),
+                        "left" | "up" => s.advance(-1, w, cx),
+                        "right" | "down" | "space" => s.advance(1, w, cx),
+                        _ => {}
+                    },
+                ))
+                .child(titlebar::titlebar(
+                    "Präsentation",
+                    false,
+                    cx.listener(|s, _: &ClickEvent, w, cx| s.end_show(w, cx)),
+                    window,
+                ))
+                .child(
+                    div()
+                        .relative()
+                        .h(window.viewport_size().height - px(TITLEBAR))
+                        .w_full()
+                        .child(canvas)
+                        .child(self.show_controls(cx)),
+                )
+                .into_any_element();
+        }
         div()
             .key_context("Shell")
             .size_full()
@@ -315,10 +374,14 @@ impl Render for Shell {
                 shell.open(None, window, cx);
             }))
             .on_action(cx.listener(|shell, _: &ZoomIn, _, cx| {
-                shell.canvas.update(cx, |canvas, cx| canvas.zoom_step(true, cx));
+                shell
+                    .canvas
+                    .update(cx, |canvas, cx| canvas.zoom_step(true, cx));
             }))
             .on_action(cx.listener(|shell, _: &ZoomOut, _, cx| {
-                shell.canvas.update(cx, |canvas, cx| canvas.zoom_step(false, cx));
+                shell
+                    .canvas
+                    .update(cx, |canvas, cx| canvas.zoom_step(false, cx));
             }))
             .on_action(cx.listener(|shell, _: &ZoomReset, _, cx| {
                 shell.canvas.update(cx, CanvasView::zoom_reset);
@@ -352,8 +415,10 @@ impl Render for Shell {
                     .child(fade(180., 16.).top_0())
                     .child(fade(0., 72.).bottom_0())
                     .child(self.composer(window, cx))
+                    .child(self.studio(window, cx))
                     .children(self.menu_layer(window, cx)),
             )
+            .into_any_element()
     }
 }
 

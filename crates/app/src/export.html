@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="de"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agentix</title>
+<style>
+*{box-sizing:border-box;print-color-adjust:exact}body{margin:auto;max-width:1400px;padding:4%;font:15px/1.5 system-ui;color:#172131;overflow-wrap:anywhere}
+header,nav{display:flex;align-items:center;justify-content:space-between;gap:12px}
+small{color:#64748b}main{display:grid;grid-template-columns:repeat(6,1fr);gap:20px}
+article{grid-column:span 6;min-width:0;padding:24px;border:1px solid #e4e6ea;border-radius:16px;break-inside:avoid}
+.half{grid-column:span 3}.third{grid-column:span 2}.two-thirds{grid-column:span 4}
+h2{font-size:18px;margin:0 0 16px}p{white-space:pre-wrap}b{display:block;font-size:24px}
+button,input{font:inherit;border:1px solid #dde2ea;padding:7px 12px;border-radius:9px;background:white}button,summary,th{cursor:pointer}
+button:hover,th:hover{background:#edf4ff}table{width:100%;text-align:left;border-collapse:collapse}th,td,section{padding:9px 5px;border-bottom:1px solid #edf0f4}
+section:last-child{border:0}img{width:100%}i{display:block;height:7px;background:#3377cc;border-radius:8px}article:only-child{grid-column:span 6}
+@media(max-width:760px){main{display:block}header,nav{flex-wrap:wrap}article{margin-bottom:16px}}
+@media print{nav{display:none}body{padding:0}main{display:block}article{margin-bottom:14px}}
+</style>
+<header><div><small>AGENTIX / CANVAS</small><h1></h1></div><nav><input type="search" placeholder="Suchen"><button>Drucken</button></nav></header><main></main>
+<script type="application/json" id="payload">%%DATA%%</script>
+<script>
+const data=JSON.parse(document.querySelector('#payload').textContent)
+const el=(root,tag,text)=>{const n=document.createElement(tag);root.append(n);if(text!=null)n.textContent=String(text);return n}
+document.title=document.querySelector('h1').textContent=data.title||'Canvas'
+const main=document.querySelector('main')
+const val=v=>v==null?'—':typeof v==='object'?Object.values(v).map(val).join(' · '):String(v)
+function display(a,k,d){
+ if(d==null)return el(a,'small','Keine Daten')
+ if(k==='svg'){const img=el(a,'img');img.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(d);return}
+ if(k==='image'){if(!d.png)return el(a,'p',d.alt||'Bild');const img=el(a,'img');img.src='data:image/png;base64,'+d.png;img.alt=d.alt||'';return}
+ if(k==='text'){for(const line of d.split('\n'))el(a,/^#+ /.test(line)?'h3':'p',line.replace(/^#+ /,'').replaceAll('**',''));return}
+ if(k==='live')return el(a,'b',val(d.value)+' '+(d.unit||''))
+ if(k==='stats'){for(const v of d.items){const s=el(a,'section');el(s,'small',v.label);el(s,'b',val(v.value));el(s,'small',v.change)}return}
+ if(k==='grid'){
+ const t=el(a,'table'),head=el(t,'tr'),body=el(t,'tbody'),rows=[...d.rows]
+ const draw=()=>{body.replaceChildren();for(const r of rows){let tr=el(body,'tr');for(const c of d.columns)el(tr,'td',val(r[c.id??c]))}}
+ for(const c of d.columns){let dir=1,key=c.id??c;el(head,'th',c.label??key).onclick=()=>{rows.sort((a,b)=>dir*val(a[key]).localeCompare(val(b[key]),'de',{numeric:true}));dir*=-1;draw()}}
+ draw();return
+ }
+ if(k==='chart'){
+ const max=Math.max(1,...d.series.flatMap(s=>s.data.map(Math.abs)))
+ for(const line of d.series){const section=el(a,'section');el(section,'strong',line.name)
+ line.data.forEach((v,i)=>{el(section,'p',(d.x?.[i]??i+1)+' · '+val(v)+' '+(d.unit||''));el(section,'i').style.width=Math.abs(v)*100/max+'%'})}return
+ }
+ if(k==='form'){for(const f of d.fields)el(a,'section',(f.label||f.id)+' · '+val(d.values[f.id]));return}
+ if(k==='variants'){for(const o of d.options){const s=el(a,'section');el(s,'strong',(o.value===d.selected?'✓ ':'')+o.label);el(s,'p',o.detail)}return}
+ if(k==='kanban'){d.columns.forEach((c,i)=>{el(a,'h3',c);for(const card of d.cards.filter(v=>v.column===i))el(a,'section',[card.title,card.owner,card.due,card.detail].filter(Boolean).join(' · '))});return}
+ for(const [key,v] of Object.entries(d)){const s=el(a,'section');el(s,'small',key);for(const item of Array.isArray(v)?v:[v])el(s,'p',val(item))}
+}
+for(const block of data.blocks){
+ const a=el(main,'article');a.className=block.width
+ const details=el(a,'details');details.open=true
+ el(details,'summary',block.title||block.kind)
+ const content=el(details,'div')
+ try{display(content,block.kind,block.data)}catch{content.replaceChildren();el(content,'p',val(block.data))}
+}
+document.querySelector('input').oninput=e=>{for(const a of main.children)a.hidden=!a.textContent.toLowerCase().includes(e.target.value.toLowerCase())}
+document.querySelector('button').onclick=()=>window.print()
+if(location.hash==='#png'){
+ document.querySelector('nav').remove()
+ const marker=el(document.body,'div')
+ marker.style.cssText='height:2px;background:#1281e7;margin-top:40px'
+}
+</script></html>

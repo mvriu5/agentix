@@ -16,7 +16,8 @@ Rebuild the website archives from the project root in PowerShell after changes t
 
 ```powershell
 cargo build --locked --release
-Compress-Archive -LiteralPath target/release/agentix.exe -DestinationPath docs/Agentix-Windows.zip -Force
+.\windows\setup-tinyasr.ps1
+Compress-Archive -LiteralPath target/release/agentix.exe,target/release/tinyasr -DestinationPath docs/Agentix-Windows.zip -Force
 $schemas = Get-ChildItem docs -Filter *.md | ForEach-Object { "docs/$($_.Name)" }
 tar -a -cf docs/Agentix-macOS-source.zip Cargo.toml Cargo.lock crates macos.sh @schemas
 ```
@@ -32,6 +33,7 @@ Use Windows 11, stable Rust with the MSVC toolchain, and Visual Studio Build Too
 ```powershell
 git clone https://github.com/mvriu5/agentix.git
 cd agentix
+.\windows\setup-tinyasr.ps1
 cargo run --release
 ```
 
@@ -72,6 +74,13 @@ Try "Show the world population since 1950 as an area chart" and then "Turn it in
 Widgets run a bounded set of declarative operations. Their code preview displays JSON. They cannot run shell commands, JavaScript or arbitrary HTML, read files or make network requests. Regular image blocks and the selected agent have separate access described below.
 
 ## Working on the canvas
+
+- Click the map button at the bottom right to show or hide the overview. Click a block on the map to move there. The camera follows off-screen changes until you pan or zoom manually.
+- Open the bottom-left view menu to fit all blocks or focus a selection. Presentation starts at the last selected block or the first block in reading order. Use the arrow keys or Space to navigate. Escape restores your view.
+- Export all blocks or a selection as a document. HTML includes local search, collapsible sections and sortable tables. PDF and PNG require a local Chrome or Edge installation. The document reflows blocks and shows data for complex interactive views. It includes loaded images and resolved values. Review the file before sharing.
+- For an ambiguous decision the agent can offer two or three variants. Choose one to update linked blocks immediately. A live block can read a scalar at a JSON Pointer from a public HTTPS endpoint. Check the URL, then refresh once or start periodic updates. Pause stops polling. The last value is saved on the canvas and may be included in agent context.
+- On Windows, click the microphone to dictate German locally with [TinyASR](https://github.com/dkaraush/tinyasr). Click again to finish. Review and send the draft yourself. Keep the bundled tinyasr folder next to the executable. For a debug build run `windows\setup-tinyasr.ps1 target\debug`.
+
 
 Zoom out or pan to expose an empty area before asking for another block. Agentix looks for space in the visible canvas, including gaps beside earlier answers, and wraps below when needed. Each new block remembers its placement area across saves. Moving the camera alone leaves earlier blocks in place.
 

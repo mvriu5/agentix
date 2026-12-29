@@ -3,6 +3,7 @@
 mod calendar;
 mod chart;
 mod comparison;
+mod feeds;
 mod flowchart;
 pub mod form;
 mod grid;
@@ -60,6 +61,7 @@ pub struct BlockView {
     /// Persisted expressions and user state, distinct from the resolved view.
     raw: String,
     playback: scene::Playback,
+    feed: feeds::Feed,
     widget_source: bool,
     widget_clock: widget::Clock,
     body: String,
@@ -80,6 +82,7 @@ impl BlockView {
             kind: block.kind,
             raw: block.body.clone(),
             playback: Default::default(),
+            feed: Default::default(),
             widget_source: false,
             widget_clock: Default::default(),
             body: block.body.clone(),
@@ -100,6 +103,9 @@ impl BlockView {
 
     pub fn set_resolved(&mut self, block: &Block, raw: &str, cx: &mut Context<Self>) -> bool {
         let unchanged = self.raw == raw;
+        if !unchanged || self.kind != block.kind || block.streaming {
+            self.feed.cancel();
+        }
         if !unchanged {
             raw.clone_into(&mut self.raw);
         }
@@ -264,7 +270,7 @@ fn write_pointer(source: &mut Value, pointer: &str, value: Value) -> bool {
 }
 
 /// Agents like to wrap raw content in a code fence.
-fn unfenced(body: &str) -> &str {
+pub fn unfenced(body: &str) -> &str {
     let body = body.trim();
     let Some(inside) = body.strip_prefix("```") else {
         return body;
@@ -354,6 +360,8 @@ impl Render for BlockView {
                     Kind::Grid => grid::render(json, &self.raw, scale, window, cx),
                     Kind::Comparison => comparison::render(json, scale, window, cx),
                     Kind::Form => form::render(json, scale, window, cx),
+                    Kind::Variants => feeds::variants(json, scale, cx),
+                    Kind::Live => feeds::render(json, &self.raw, &self.feed, scale, cx),
                     Kind::Kanban => kanban::render(json, scale, window, cx),
                     Kind::Calendar => calendar::render(json, scale, window, cx),
                     Kind::Timeline => timeline::render(json, scale, window, cx),
