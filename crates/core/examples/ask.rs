@@ -47,6 +47,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let start = Instant::now();
     let run = agent::run(Request {
+        images: vec![],
         provider,
         model,
         effort: None,

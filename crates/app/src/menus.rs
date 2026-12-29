@@ -5,7 +5,7 @@ mod canvases;
 
 use crate::{shell::Shell, ui};
 use agentix_blocks::theme;
-use canvases::Canvases;
+pub use canvases::Canvases;
 use gpui::{
     Animation, AnimationExt, AnyElement, Context, Div, ElementId, Focusable, IntoElement,
     MouseButton, Stateful, Styled, Window, div, ease_out_quint, prelude::*, px,
@@ -16,8 +16,9 @@ use std::time::Duration;
 pub enum Menu {
     #[default]
     None,
-    Canvases(Canvases),
+
     Agents,
+    Profile,
 }
 
 impl Menu {
@@ -37,7 +38,36 @@ impl Shell {
     pub fn menu_layer(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let menu = match &self.menu {
             Menu::None => return None,
-            Menu::Canvases(menu) => self.canvases(menu, window, cx),
+
+            Menu::Profile => {
+                let prefs = &self.prefs.read(cx).settings.profiles;
+                let mut panel = div()
+                    .absolute()
+                    .left(px(10.))
+                    .bottom(px(66.))
+                    .w(px(235.))
+                    .bg(theme::surface())
+                    .border_1()
+                    .border_color(theme::border())
+                    .rounded(px(14.))
+                    .shadow(ui::shadow())
+                    .p_2()
+                    .text_size(px(13.))
+                    .child(
+                        div()
+                            .p_2()
+                            .text_color(theme::muted())
+                            .truncate()
+                            .child(prefs.active_name()),
+                    );
+                for (i, name) in ["Einstellungen", "Integrationen"].into_iter().enumerate() {
+                    panel =
+                        panel.child(row(("profile", i)).child(name).on_click(
+                            cx.listener(move |s, _, _, cx| s.settings_drawer(i == 1, cx)),
+                        ));
+                }
+                appear("profile-menu", panel)
+            }
             Menu::Agents => self.agents(window, cx),
         };
         let close = cx.listener(|shell, _, window, cx| shell.close_menu(window, cx));

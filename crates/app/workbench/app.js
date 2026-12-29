@@ -97,10 +97,10 @@ function documentEditor() {
         b = card(grid)
     el(a, "small", "MARKDOWN")
     const edit = el(a, "textarea")
-    edit.style.height = "68vh"
+    edit.style.height = "calc(var(--vh, 1vh) * 68)"
     edit.value = d.text || ""
     b.style.overflow = "auto"
-    b.style.maxHeight = "76vh"
+    b.style.maxHeight = "calc(var(--vh, 1vh) * 76)"
     const render = () => {
         b.innerHTML = clean(Kit.marked.parse(edit.value))
     }
@@ -136,7 +136,7 @@ function design() {
         box = card(root),
         frame = el(box, "iframe")
     frame.sandbox = "allow-same-origin"
-    frame.style.height = "75vh"
+    frame.style.height = "calc(var(--vh, 1vh) * 75)"
     const sizes = { Desktop: 1280, Tablet: 768, Mobil: 390 }
     function resize() {
         const w = sizes[state.device] || 1280,
@@ -144,12 +144,12 @@ function design() {
         Object.assign(frame.style, {
             width: w + "px",
             maxWidth: "none",
-            height: Math.round((innerHeight * 0.73) / k) + "px",
+            height: Math.round(((canvasHeight || innerHeight) * 0.73) / k) + "px",
             transform: "scale(" + k + ")",
             transformOrigin: "left top",
             marginLeft: Math.max(0, (box.clientWidth - 40 - w) / 2) + "px",
         })
-        box.style.height = innerHeight * 0.73 + 40 + "px"
+        box.style.height = (canvasHeight || innerHeight) * 0.73 + 40 + "px"
         box.style.overflow = "hidden"
     }
     for (const device in sizes)
@@ -553,6 +553,12 @@ async function dataExplorer() {
                     },
                 })
             )
+            btn(actions, "Als Spreadsheet", () => {
+                let cells = {}
+                ;[header, ...rows.slice(0, 199)].forEach((r, y) => r.slice(0, 26).forEach((v, x) => (cells[String.fromCharCode(65 + x) + (y + 1)] = v)))
+                if (rows.length > 199 || header.length > 26) toast("Ausschnitt · 200 Zeilen und 26 Spalten")
+                send({ action: { type: "create", kind: "tool", title: d.title, body: { tool: "spreadsheet", cells, state: {} } } })
+            })
             btn(actions, "Tabelle auf Canvas", () =>
                 send({
                     action: {
@@ -798,7 +804,7 @@ async function gallery() {
     wrap.style.position = "relative"
     let img = el(wrap, "img"),
         layer = el(wrap, "canvas")
-    Object.assign(img.style, { width: "100%", height: "58vh" })
+    Object.assign(img.style, { width: "100%", height: "calc(var(--vh, 1vh) * 58)" })
     Object.assign(layer.style, { position: "absolute", inset: "0", width: "100%", height: "100%", touchAction: "none" })
     const analysis = row(frame)
     img.onload = () => {
@@ -898,6 +904,17 @@ async function gallery() {
         save({ marks })
     })
     btn(bar, "Im Chat besprechen", () => part("Bild " + (i + 1) + " " + (files[i]?.name || "") + " " + note.value + " · Markierungen siehe marks." + i))
+    if (files.length > 1)
+        btn(bar, "Vergleich auf Canvas", () =>
+            send({
+                action: {
+                    type: "create",
+                    kind: "tool",
+                    title: "Bildvergleich",
+                    body: { tool: "comparison", files: [files[i], files[(i + 1) % files.length]], state: {} },
+                },
+            })
+        )
     if (urls.length > 1)
         btn(bar, "Vorher / Nachher", () => {
             const m = popup("Vergleich")
@@ -908,7 +925,7 @@ async function gallery() {
                 second = el(stage, "img")
             first.src = urls[i]
             second.src = urls[(i + 1) % urls.length]
-            for (let n of [first, second]) Object.assign(n.style, { width: "100%", height: "60vh" })
+            for (let n of [first, second]) Object.assign(n.style, { width: "100%", height: "calc(var(--vh, 1vh) * 60)" })
             Object.assign(second.style, { position: "absolute", inset: "0", clipPath: "inset(0 50% 0 0)" })
             range(m, 50, 0, 100, 1, (x) => (second.style.clipPath = "inset(0 " + (100 - x) + "% 0 0)")).style.width = "100%"
         })
@@ -1165,7 +1182,7 @@ async function model() {
     })
     new ResizeObserver(() => {
         let w = c.clientWidth - 40,
-            h = innerHeight * 0.68
+            h = (canvasHeight || innerHeight) * 0.68
         renderer.setSize(w, h)
         camera.aspect = w / h
         camera.updateProjectionMatrix()
@@ -1272,9 +1289,70 @@ function math() {
     }
     draw()
 }
+document.addEventListener("keydown", (e) => {
+    if (!canvasHeight || document.querySelector("dialog[open]")) return
+    const key = e.key === "Escape" ? e.key : e.key.toLowerCase()
+    if (key === "Escape" || ((e.ctrlKey || e.metaKey) && ["b", "0", "+", "-", "="].includes(key))) {
+        e.preventDefault()
+        send({ canvasKey: key })
+    }
+})
+let canvasHeight = 0
+window.fitCanvas = (x, y, w, h) => {
+    canvasHeight = h
+    document.body.classList.add("inline")
+    Object.assign(root.style, { left: x + "px", top: y + "px", width: w + "px", height: h + "px" })
+    document.documentElement.style.setProperty("--vh", h / 100 + "px")
+}
+// Scroll the closest scrollable widget first. At its edge the canvas takes over.
+document.addEventListener(
+    "wheel",
+    (e) => {
+        if (!canvasHeight || document.querySelector("dialog[open]")) return
+        const unit = e.deltaMode === 1 ? 18 : e.deltaMode === 2 ? canvasHeight : 1
+        let x = e.deltaX * unit,
+            y = e.deltaY * unit
+        if (e.shiftKey && !x) {
+            x = y
+            y = 0
+        }
+        if (!e.ctrlKey && !e.metaKey) {
+            if (e.defaultPrevented) return
+            for (let n = e.target; n && n !== document.body; n = n.parentElement) {
+                let horizontal = Math.abs(x) > Math.abs(y)
+                let start = horizontal ? n.scrollLeft : n.scrollTop,
+                    end = horizontal ? n.scrollWidth - n.clientWidth : n.scrollHeight - n.clientHeight
+                let axis = horizontal ? "overflowX" : "overflowY"
+                if (/auto|scroll/.test(getComputedStyle(n)[axis]) && ((horizontal ? x : y) > 0 ? start + 1 < end : start > 0)) return
+            }
+        }
+        e.preventDefault()
+        send({ wheel: [x, y, e.clientX, e.clientY, e.ctrlKey || e.metaKey] })
+    },
+    { passive: false }
+)
 window.syncTool = (spec) => {
     if (!d || spec.tool !== d.tool) return
-    if (["design", "app", "document", "quiz", "math", "theme", "data", "nodes", "floorplan", "json"].includes(d.tool)) {
+    if (
+        [
+            "spreadsheet",
+            "gantt",
+            "globe",
+            "comparison",
+            "circuit",
+            "whiteboard",
+            "design",
+            "app",
+            "document",
+            "quiz",
+            "math",
+            "theme",
+            "data",
+            "nodes",
+            "floorplan",
+            "json",
+        ].includes(d.tool)
+    ) {
         main({ ...spec, title: d.title, localAsr: d.localAsr })
     }
 }
@@ -1283,6 +1361,13 @@ async function main(spec) {
     state = d.state || {}
     root.replaceChildren()
     const handlers = {
+        settings,
+        spreadsheet,
+        gantt,
+        globe,
+        comparison,
+        circuit,
+        whiteboard,
         app: miniapp,
         design,
         document: documentEditor,

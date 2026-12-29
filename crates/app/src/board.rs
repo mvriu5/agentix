@@ -24,6 +24,7 @@ const SAVE_DELAY: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Message {
+    pub images: Vec<String>,
     pub text: String,
     /// Blocks the message is about.
     pub selected: Vec<String>,
@@ -46,6 +47,8 @@ pub struct Slot {
 }
 
 struct Reply {
+    pair: Option<parallel::Pair>,
+    focus: Option<String>,
     /// Ids of the blocks that existed when it began.
     before: Vec<String>,
     parser: Parser,
@@ -58,6 +61,7 @@ struct Reply {
 }
 
 mod interactions;
+mod parallel;
 pub enum BoardEvent {
     OpenTool(String),
     Draft(String),
@@ -65,12 +69,14 @@ pub enum BoardEvent {
     Preview {
         url: String,
         embed: bool,
+        id: String,
     },
     /// A message went out: follow what the agent writes.
     Sent,
 }
 
 pub struct Board {
+    pub attachments: Vec<Arc<gpui::Image>>,
     pub id: String,
     pub canvas: Canvas,
     /// Updated by the surface without triggering another render.
@@ -112,6 +118,7 @@ impl Board {
         let stored = document.is_some();
         let document = document.unwrap_or_default();
         let mut board = Self {
+            attachments: vec![],
             id,
             canvas: document.canvas,
             viewport: Default::default(),
@@ -191,6 +198,7 @@ impl Board {
         let events = cx.subscribe(&view, move |board, _, event, cx| {
             if let BlockEvent::Preview(url) | BlockEvent::Embed(url) = event {
                 cx.emit(BoardEvent::Preview {
+                    id: id.clone(),
                     url: url.clone(),
                     embed: matches!(event, BlockEvent::Embed(_)),
                 });
@@ -342,6 +350,10 @@ impl Board {
     pub fn send(&mut self, text: String, cx: &mut Context<Self>) {
         let text = format!("{text}{}", self.annotation_context());
         let message = Message {
+            images: std::mem::take(&mut self.attachments)
+                .iter()
+                .map(|im| crate::smart::encode(im))
+                .collect(),
             text,
             selected: std::mem::take(&mut self.selected),
         };
@@ -351,7 +363,10 @@ impl Board {
                 serde_json::json!(&message.selected),
                 message.text
             );
-            if self.prefs.read(cx).settings.provider == reply.provider
+            if reply.pair.is_none()
+                && !message.text.starts_with("/parallel ")
+                && message.images.is_empty()
+                && self.prefs.read(cx).settings.provider == reply.provider
                 && self.queue.is_empty()
                 && reply.source.steer(prompt)
             {
@@ -384,6 +399,7 @@ impl Board {
             .collect();
         let session = self.sessions.get(&provider);
         let request = Request {
+            images: message.images.clone(),
             provider,
             model: prefs.model().cloned(),
             effort: prefs.effort().map(str::to_owned),
@@ -397,6 +413,29 @@ impl Board {
             session: session.filter(|s| s.fits(&cwd)).map(|s| s.id.clone()),
             cwd: cwd.clone(),
         };
+        if let Some((a, b)) = message
+            .text
+            .strip_prefix("/parallel ")
+            .and_then(|v| v.split_once('|'))
+            .filter(|(a, b)| !a.trim().is_empty() && !b.trim().is_empty())
+        {
+            let mut base = request;
+            base.session = None;
+            base.prompt =
+                self.canvas
+                    .describe_spatial(&selected, &self.frames.borrow(), self.viewport.get());
+            let prefix = format!("run{}_", store::now());
+            let make = |task: &str, lane: usize| {
+                let mut req = base.clone();
+                req.prompt.push_str(&format!("\nCreate only NEW blocks in your own workspace. Use only <block> tags, no layout, clear, remove or title operations. Prefix all block IDs and internal references with {prefix}{lane}_. Task: {task}"));
+                Source::start(req, self.turn, cx)
+            };
+            let one = make(a, 0);
+            let two = make(b, 1);
+            self.listen(one, provider, cwd, message, cx);
+            self.attach_lane(two, prefix, cx);
+            return;
+        }
         let source = Source::start(request, self.turn, cx);
         self.listen(source, provider, cwd, message, cx);
     }
@@ -445,6 +484,8 @@ impl Board {
         self.touched = None;
         self.activity = Some("Denkt nach".into());
         self.reply = Some(Reply {
+            pair: None,
+            focus: None,
             parser: Parser::default(),
             provider,
             message,
@@ -461,6 +502,10 @@ impl Board {
         let Some(reply) = &mut self.reply else {
             return;
         };
+        if reply.pair.is_some() {
+            self.lane_event(0, event, cx);
+            return;
+        }
         match event {
             Event::Session(id) => {
                 let session = Session::new(id, cwd.to_owned());
@@ -528,6 +573,12 @@ impl Board {
         self.prune();
         self.refresh(&touched, cx);
         touched.retain(|id| self.slots.contains_key(id));
+        if let Some(reply) = &mut self.reply
+            && reply.pair.is_none()
+            && let Some(last) = touched.last()
+        {
+            reply.focus = Some(last.clone());
+        }
         let is_new = |id: &String| self.reply.as_ref().is_some_and(|r| !r.before.contains(id));
         if let Some(id) = touched.iter().rfind(|id| is_new(id)) {
             self.touched = Some(id.clone());
@@ -543,8 +594,15 @@ impl Board {
         let Some(mut reply) = self.reply.take() else {
             return true;
         };
-        let ops = reply.parser.finish();
-        self.apply(ops, cx);
+        if let Some(mut pair) = reply.pair.take() {
+            for lane in 0..2 {
+                let ops = pair.finish(lane);
+                self.apply(ops, cx);
+            }
+        } else {
+            let ops = reply.parser.finish();
+            self.apply(ops, cx);
+        }
         self.activity = None;
         self.save_soon(cx);
         !self.history.settle(&self.canvas)

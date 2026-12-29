@@ -104,7 +104,7 @@ Open the agent menu to select a model and adjust reasoning effort. Agentix remem
 
 ## Web preview
 
-Click a web link to open a private preview drawer. Use the toolbar to navigate, copy the address, expand the panel or open the page in your system browser. An `iframe` block shows its HTTPS source and waits for a click before loading a sandboxed frame. Some sites block embedding. Choose **Direkt anzeigen** to visit the page in the drawer. The preview uses WebView2 on Windows and WebKit on macOS. Web content can make network requests. Only open sources you trust.
+Click a web link to open a private preview drawer. Use the toolbar to navigate, copy the address, expand the panel or open the page in your system browser. An `iframe` block shows its HTTPS source and waits for a click before loading a sandboxed frame on the canvas. Some sites block embedding. Ordinary links open in the preview drawer. The preview uses WebView2 on Windows and WebKit on macOS. Web content can make network requests. Only open sources you trust.
 
 ## Access and privacy
 
@@ -138,7 +138,7 @@ The bundled [Geist](https://github.com/vercel/geist-font) fonts are under the [S
 
 ### Interactive canvas
 
-Ask for a responsive mockup, a quiz, an editable document or a dashboard. The [tool schema](docs/tools.md) describes the component library, shared state and cross-block actions. Open the card's top-right action for the full editor. Follow-up prompts stay in the composer until you send them.
+Ask for a responsive mockup, a quiz, an editable document or a dashboard. The [tool schema](docs/tools.md) describes the component library, shared state and cross-block actions. Edit tools directly on the canvas. Drag a header to move a tool or collapse it to a compact card. Follow-up prompts stay in the composer until you send them.
 
 - Shift-drag from empty space to select several blocks. Shift-Alt-drag over a block to mark a region for chat. Double-click a chart point or scene object to reference it.
 - Shift-Ctrl-drag (Shift-Cmd on macOS) from one block to another for a connection. Tool targets receive the source data in `input`. Use the selection toolbar to add a local comment, then press Enter.
@@ -146,3 +146,13 @@ Ask for a responsive mockup, a quiz, an editable document or a dashboard. The [t
 - PDF summaries are extracted sentences with page links for the first 60 pages. Scans require embedded text. XLSX reads cell values and cached results, without recalculating formulas. Image analysis measures dimensions, brightness and dominant colors. Media decoding depends on system codecs. Waveforms and local German transcription (Windows with TinyASR) accept media up to 48 MB. Use self-contained GLB or OBJ geometry.
 
 The editor loads packaged dependencies offline. Rebuild vendor.js by installing three@0.180.0, pdfjs-dist@5.4.624, fflate@0.8.2, esbuild@0.25.11, marked@16.4.1 and dompurify@3.3.3 into a scratch directory. Copy crates/app/workbench/vendor-entry.js there and run `npx esbuild vendor-entry.js --bundle --minify --global-name=Kit --outfile=vendor.js`. Copy the bundle and both minified PDF.js modules from pdfjs-dist/build into crates/app/workbench. Keep LICENSES.txt in sync.
+
+### Sidebar and agent controls
+
+Click the sidebar icon or press Ctrl+B (Cmd+B on Mac) to show saved canvases. The sidebar starts closed. Click the profile at the bottom for Settings and Integrations. Profiles are local collections of read-only public data connections. A connection adds a live block with a copy of the URL and JSON pointer. Start polling explicitly on the card. Only use public HTTPS JSON endpoints without credentials, query strings or fragments. The GitHub preset accepts a public owner/repository. An existing card keeps its configuration across profile changes.
+
+Use Ctrl+V or Cmd+V to attach up to four clipboard images. Thumbnails can be removed before sending. Attachments are sent with the next prompt to the selected provider. Type / for tool suggestions or @ to reference a canvas block. Follow-up suggestions are editable drafts.
+
+For two independent tasks type /parallel followed by two instructions separated by |. This starts two separate sessions with the selected model, each with its own block IDs. Both receive the current canvas context and any attachments. Stopping cancels both. One undo reverts the combined turn. Parallel turns create new blocks only.
+
+The globe uses public-domain Natural Earth land geometry distributed by world-atlas 2.0.2. The offline land.json contains the land-110m MultiPolygon coordinates rounded to three decimal places via topojson-client 3.1.0.

@@ -22,6 +22,7 @@ actions!(
     [
         Cancel,
         NewCanvas,
+        ToggleSidebar,
         ZoomIn,
         ZoomOut,
         ZoomReset,
@@ -36,6 +37,7 @@ pub fn bind_keys(cx: &mut App) {
     #[cfg(target_os = "macos")]
     cx.bind_keys([
         KeyBinding::new("cmd-n", NewCanvas, shell),
+        KeyBinding::new("cmd-b", ToggleSidebar, shell),
         KeyBinding::new("cmd-=", ZoomIn, shell),
         KeyBinding::new("cmd-+", ZoomIn, shell),
         KeyBinding::new("cmd--", ZoomOut, shell),
@@ -47,6 +49,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("escape", Cancel, shell),
         KeyBinding::new("ctrl-n", NewCanvas, shell),
+        KeyBinding::new("ctrl-b", ToggleSidebar, shell),
         KeyBinding::new("ctrl-=", ZoomIn, shell),
         KeyBinding::new("ctrl-+", ZoomIn, shell),
         KeyBinding::new("ctrl--", ZoomOut, shell),
@@ -67,6 +70,7 @@ pub struct Shell {
     pub board: Entity<Board>,
     pub canvas: Entity<CanvasView>,
     pub input: Entity<Input>,
+    pub sidebar: crate::menus::Canvases,
     pub menu: Menu,
     pub tools: bool,
     pub focus_draft: bool,
@@ -136,6 +140,7 @@ impl Shell {
             board,
             canvas,
             input,
+            sidebar: Default::default(),
             menu: Menu::None,
             tools: false,
             focus_draft: false,
@@ -169,7 +174,10 @@ impl Shell {
             self.recording = None;
         }
         self.notice = None;
-        let text = self.input.read(cx).text().trim().to_owned();
+        let mut text = self.input.read(cx).text().trim().to_owned();
+        if text.is_empty() && !self.board.read(cx).attachments.is_empty() {
+            text = "Analysiere die angehängten Bilder.".into();
+        }
         if text.is_empty() {
             return;
         }
@@ -226,6 +234,9 @@ impl Shell {
             let (input, covered) = (self.input.clone(), self.covered.clone());
             CanvasView::new(board.clone(), input, covered, window, cx)
         });
+        if self.sidebar.open {
+            self.list_canvases(None, cx);
+        }
         self.preview_events = Self::watch_links(&board, cx);
         self.browser = None;
         self.board_events = cx.observe(&board, |_, _, cx| cx.notify());
@@ -347,11 +358,18 @@ impl Render for Shell {
         if window.window_title() != window_title {
             window.set_window_title(&window_title);
         }
-        let open = matches!(self.menu, Menu::Canvases(_));
+        let sw = self.sidebar_width(window, cx);
         let toggle = cx.listener(|shell, _: &ClickEvent, window, cx| {
             shell.browser = None;
             shell.toggle_canvases(window, cx);
         });
+        let blocked = self.menu.is_open() || self.browser.is_some() || self.tools;
+        if self.canvas.read(cx).blocked != blocked {
+            self.canvas.update(cx, |v, cx| {
+                v.blocked = blocked;
+                cx.notify();
+            });
+        }
         let canvas = AnyView::from(self.canvas.clone());
         let drawer = self.preview_layer(window, cx);
         if self.canvas.read(cx).slide.is_some() {
@@ -373,7 +391,7 @@ impl Render for Shell {
                 ))
                 .child(titlebar::titlebar(
                     "Präsentation",
-                    false,
+                    0.,
                     cx.listener(|s, _: &ClickEvent, w, cx| s.end_show(w, cx)),
                     window,
                 ))
@@ -401,6 +419,10 @@ impl Render for Shell {
             .text_color(theme::text())
             .font_family(theme::FONT)
             .on_action(cx.listener(Self::cancel))
+            .on_action(cx.listener(|shell, _: &ToggleSidebar, window, cx| {
+                shell.browser = None;
+                shell.toggle_canvases(window, cx)
+            }))
             .on_action(cx.listener(|shell, _: &NewCanvas, window, cx| {
                 shell.open(None, window, cx);
             }))
@@ -429,24 +451,37 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &input::Delete, _, cx| shell.delete_selected(cx)))
             .on_action(cx.listener(|shell, _: &input::Paste, window, cx| {
                 window.focus(&shell.input.focus_handle(cx), cx);
+                if shell.paste_images(cx) {
+                    return;
+                }
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                     shell.input.update(cx, |input, cx| input.insert(&text, cx));
                 }
             }))
             .on_key_down(cx.listener(Self::key_down))
-            .child(titlebar::titlebar(name, open, toggle, window))
+            .child(titlebar::titlebar(name, sw, toggle, window))
             .child(
                 div()
+                    .flex()
                     .relative()
                     .h(window.viewport_size().height - px(TITLEBAR))
                     .w_full()
-                    // Typing or an open menu must not redraw all blocks.
-                    .child(canvas.cached(StyleRefinement::default().size_full()))
-                    // Blocks fade out at the title bar and below the composer.
-                    .child(fade(180., 16.).top_0())
-                    .child(fade(0., 72.).bottom_0())
-                    .child(self.composer(window, cx))
-                    .child(self.studio(window, cx))
+                    .when(sw > 0., |r| r.child(self.sidebar_view(sw, cx)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .relative()
+                            .h_full()
+                            // Typing or an open menu must not redraw all blocks.
+                            .child(canvas.cached(StyleRefinement::default().size_full()))
+                            // Blocks fade out at the title bar and below the composer.
+                            .child(fade(180., 16.).top_0())
+                            .child(fade(0., 72.).bottom_0())
+                            .child(self.composer(window, cx))
+                            .child(self.studio(window, cx)),
+                    )
                     .children(self.menu_layer(window, cx))
                     .children(drawer),
             )

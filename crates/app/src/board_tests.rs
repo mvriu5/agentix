@@ -28,6 +28,7 @@ impl Setup {
     fn reply(&self, text: &str, cx: &mut TestAppContext) -> Sender<Event> {
         let (sender, events) = async_channel::unbounded();
         let message = Message {
+            images: vec![],
             text: text.into(),
             selected: vec![],
         };
@@ -291,4 +292,28 @@ fn the_view_follows_new_blocks_but_stays_at_the_first_edit(cx: &mut TestAppConte
     assert_eq!(touched(cx), "a");
     t.say(&reply, block("c", "1"), cx);
     assert_eq!(touched(cx), "c");
+}
+
+#[gpui::test]
+fn two_streams_are_isolated_and_settle_together(cx: &mut TestAppContext) {
+    let t = setup(cx);
+    let first = t.reply("pair", cx);
+    let (second, events) = async_channel::unbounded();
+    t.board.update(cx, |b, cx| {
+        b.attach_lane(Source::test(events), "pair_".into(), cx)
+    });
+    t.say(&first, block("x", "First"), cx);
+    t.say(&second, block("x", "Second"), cx);
+    t.board.read_with(cx, |b, _| {
+        assert_eq!(b.working().len(), 2);
+        assert!(b.block("pair_0_x").is_some());
+        assert!(b.block("pair_1_x").is_some());
+    });
+    t.say(&first, Event::Done, cx);
+    assert!(t.board.read_with(cx, |b, _| b.busy()));
+    t.say(&second, Event::Done, cx);
+    assert!(!t.board.read_with(cx, |b, _| b.busy()));
+    assert_eq!(t.bodies(cx), ["First", "Second"]);
+    t.board.update(cx, |b, cx| b.undo(cx));
+    assert!(t.bodies(cx).is_empty());
 }

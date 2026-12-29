@@ -7,8 +7,8 @@ use crate::{
     shell::Shell,
 };
 use gpui::{
-    App, Context, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, PlatformInput, Point, Window, point, px, size,
+    App, Context, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    PlatformInput, Point, Window, point, px, size,
 };
 use std::time::Duration;
 
@@ -44,6 +44,7 @@ fn run(shell: &mut Shell, name: &str, value: &str, window: &mut Window, cx: &mut
         }),
         "error" => board.update(cx, |board, cx| {
             let message = Message {
+                images: vec![],
                 text: "Nochmal".into(),
                 selected: vec![],
             };

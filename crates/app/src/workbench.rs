@@ -44,6 +44,14 @@ impl Session {
                     "text/html; charset=utf-8",
                     Cow::Borrowed(include_bytes!("../workbench/index.html")),
                 ),
+                "/land.json" => (
+                    "application/json",
+                    Cow::Borrowed(include_bytes!("../workbench/land.json")),
+                ),
+                "/tools.js" => (
+                    "text/javascript",
+                    Cow::Borrowed(include_bytes!("../workbench/tools.js")),
+                ),
                 "/app.js" => (
                     "text/javascript",
                     Cow::Borrowed(include_bytes!("../workbench/app.js")),
@@ -208,11 +216,7 @@ impl Shell {
                 s.notice = None;
                 match result {
                     Ok(blocks) => board.update(cx, |b, cx| {
-                        let i = b.canvas.blocks.len();
                         b.add_blocks(blocks, cx);
-                        if let Some(first) = b.canvas.blocks.get(i) {
-                            cx.emit(BoardEvent::OpenTool(first.id.clone()));
-                        }
                     }),
                     Err(msg) => s.notice = Some(msg),
                 }
@@ -222,6 +226,15 @@ impl Shell {
         .detach();
     }
     pub fn open_tool(&mut self, id: String, cx: &mut Context<Self>) {
+        if self
+            .canvas
+            .read(cx)
+            .editors
+            .get(&id)
+            .is_some_and(|p| !p.failed())
+        {
+            return;
+        }
         let b = self.board.read(cx);
         let Some(block) = agentix_core::bindings::resolve(&b.canvas)
             .into_iter()
@@ -236,6 +249,7 @@ impl Shell {
         if !spec.is_object() {
             return;
         }
+        spec["inline"] = json!(true);
         spec["localAsr"] = json!(cfg!(windows));
         spec["title"] = json!(block.title);
         let root = self.prefs.read(cx).store.assets();
@@ -260,10 +274,12 @@ impl Shell {
             data: spec.to_string(),
             files,
         });
-        self.browser = Some(Drawer::tool(
+        let panel = Drawer::tool(
             block.title.unwrap_or_else(|| "Werkzeug".into()),
             session.clone(),
-        ));
+        );
+        self.canvas
+            .update(cx, |v, cx| v.mount(id.clone(), panel, cx));
         let board = self.board.clone();
         let session = Rc::downgrade(&session);
         cx.spawn(async move |this, cx| {
@@ -278,9 +294,9 @@ impl Shell {
                         .background_executor()
                         .spawn(async move { crate::dictation::decode_clip(encoded) })
                         .await;
-                    let _ = this.update(cx, |s, _| {
+                    let _ = this.update(cx, |s, cx| {
                         if let Some(active) = session.upgrade()
-                            && let Some(drawer) = &s.browser
+                            && let Some(drawer) = s.canvas.read(cx).editors.get(&id)
                             && drawer.owns(&active)
                         {
                             drawer.audio_result(result);
@@ -292,9 +308,53 @@ impl Shell {
                     .update(cx, |s, cx| {
                         if s.board != board
                             || !session.upgrade().is_some_and(|active| {
-                                s.browser.as_ref().is_some_and(|d| d.owns(&active))
+                                s.canvas
+                                    .read(cx)
+                                    .editors
+                                    .get(&id)
+                                    .is_some_and(|d| d.owns(&active))
                             })
                         {
+                            return;
+                        }
+                        if let Some(key) = msg["canvasKey"].as_str() {
+                            match key {
+                                "b" => {
+                                    s.sidebar.open = !s.sidebar.open;
+                                    s.sidebar.animate();
+                                    if s.sidebar.open {
+                                        s.list_canvases(None, cx);
+                                    }
+                                    cx.notify();
+                                }
+                                "0" => s.canvas.update(cx, |v, cx| v.zoom_reset(cx)),
+                                "-" | "+" | "=" => {
+                                    s.canvas.update(cx, |v, cx| v.zoom_step(key != "-", cx))
+                                }
+                                "Escape" => {
+                                    s.focus_draft = true;
+                                    cx.notify();
+                                }
+                                _ => {}
+                            }
+                            return;
+                        }
+                        if let Some(w) = msg["wheel"].as_array().filter(|v| v.len() == 5) {
+                            s.canvas.update(cx, |v, cx| {
+                                if let Some((origin, z)) =
+                                    v.editors.get(&id).and_then(|d| d.scroll_origin())
+                                {
+                                    let n = |i: usize| {
+                                        w[i].as_f64().unwrap_or_default().clamp(-10000., 10000.)
+                                            as f32
+                                            * z
+                                    };
+                                    let at = v.local(
+                                        origin + gpui::point(gpui::px(n(2)), gpui::px(n(3))),
+                                    );
+                                    v.web_scroll((n(0), n(1)), at, w[4] == true, cx);
+                                }
+                            });
                             return;
                         }
                         if msg["attach"] == true {
@@ -322,11 +382,8 @@ impl Shell {
                                 )));
                             }
                         });
-                        if msg.get("part").is_some()
-                            || msg["action"]["type"] == "draft"
-                            || msg["action"]["type"] == "focus"
-                        {
-                            s.browser = None;
+                        if msg.get("part").is_some() || msg["action"]["type"] == "draft" {
+                            s.focus_draft = true;
                         }
                         cx.notify();
                     })

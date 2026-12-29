@@ -63,6 +63,7 @@ pub struct Placement {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub profiles: crate::profiles::Book,
     pub provider: Provider,
     /// Providers without an entry use the CLI's own default.
     pub models: HashMap<Provider, String>,

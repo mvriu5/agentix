@@ -14,6 +14,12 @@ pub(super) fn render(
     let p = |v: f32| px(v * s);
     let kind = data["tool"].as_str().unwrap_or("app");
     let (name, open) = match kind {
+        "spreadsheet" => ("Spreadsheet", "Tabelle bearbeiten"),
+        "gantt" => ("Gantt", "Zeitplan öffnen"),
+        "comparison" => ("Vorher / Nachher", "Vergleichen"),
+        "globe" => ("Globus", "Erkunden"),
+        "circuit" => ("Schaltung", "Simulieren"),
+        "whiteboard" => ("Whiteboard", "Zeichnen"),
         "design" => ("Design", "Vorschau"),
         "gallery" => ("Galerie", "Galerie öffnen"),
         "document" => ("Dokument", "Bearbeiten"),
@@ -64,7 +70,7 @@ pub(super) fn render(
                     .child(name),
             )
             .child(
-                button(200, open.to_owned() + "  ↗")
+                button(200, open.to_owned() + "  ↓")
                     .text_color(theme::accent())
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(BlockEvent::OpenTool))),
             ),
@@ -147,6 +153,74 @@ pub(super) fn render(
             }
         }
         panel = panel.child(preview);
+    }
+    let state = &data["state"];
+    match kind {
+        "spreadsheet" => {
+            let cells = state.get("cells").unwrap_or(&data["cells"]);
+            for r in 1..=4 {
+                let mut line = div().flex().gap(p(4.));
+                for c in ['A', 'B', 'C', 'D'] {
+                    let key = format!("{c}{r}");
+                    let v = state["results"].get(&key).unwrap_or(&cells[&key]);
+                    line = line.child(
+                        div()
+                            .flex_1()
+                            .bg(theme::subtle())
+                            .rounded(p(5.))
+                            .p(p(6.))
+                            .truncate()
+                            .child(if v.is_null() {
+                                String::new()
+                            } else {
+                                v.as_str()
+                                    .map(str::to_owned)
+                                    .unwrap_or_else(|| v.to_string())
+                            }),
+                    );
+                }
+                panel = panel.child(line);
+            }
+        }
+        "gantt" | "globe" => {
+            let key = if kind == "gantt" { "tasks" } else { "markers" };
+            for t in state
+                .get(key)
+                .unwrap_or(&data[key])
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(6)
+            {
+                row = row.child(
+                    div()
+                        .bg(theme::subtle())
+                        .rounded(p(7.))
+                        .p(p(8.))
+                        .child(format!("{} {}", label(&t["label"]), label(&t["start"]))),
+                );
+            }
+        }
+        "whiteboard" => {
+            panel = panel.child(format!(
+                "{} Striche · Stift, Formen und Pfeile",
+                state
+                    .get("strokes")
+                    .unwrap_or(&data["strokes"])
+                    .as_array()
+                    .map_or(0, Vec::len)
+            ));
+        }
+        "circuit" => {
+            panel = panel.child("Gleichstrom · Spannung, Strom und Leistung");
+        }
+        "comparison" => {
+            panel = panel.child(format!(
+                "Vorher   {} %   ↔   Nachher",
+                state["split"].as_u64().unwrap_or(50)
+            ));
+        }
+        _ => {}
     }
     if kind == "theme" {
         for (i, c) in data["state"]["colors"]
@@ -283,15 +357,13 @@ pub(super) fn render(
         }
     }
     if kind == "math" {
-        panel = panel.child(
-            div().font_family(theme::MONO).child(format!(
+        panel = panel.child(div().font_family(theme::MONO).child(format!(
                 "f(x) = {}",
                 data["state"]["formula"]
                     .as_str()
                     .or_else(|| data["formula"].as_str())
                     .unwrap_or("a*sin(x)+b")
-            )),
-        );
+            )));
     }
     if let Some(actions) = data["actions"].as_array() {
         for (i, a) in actions.iter().take(12).enumerate() {

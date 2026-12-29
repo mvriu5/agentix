@@ -95,7 +95,7 @@ pub fn render(
             div()
                 .mt(s(4.))
                 .text_color(theme::accent())
-                .child("Vorschau öffnen →"),
+                .child("Im Canvas laden"),
         )
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(move |view, _, _, cx| {

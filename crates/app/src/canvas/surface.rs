@@ -24,6 +24,7 @@ pub struct Surface(pub Entity<CanvasView>);
 
 /// What is needed to draw one block, copied out of the board.
 struct Item {
+    panel: Option<super::inline::Panel>,
     id: String,
     title: Option<SharedString>,
     comments: Vec<String>,
@@ -48,18 +49,21 @@ struct Painted {
 pub struct Prepaint {
     hitbox: Hitbox,
     blocks: Vec<Painted>,
+    pointers: Vec<AnyElement>,
     toolbar: Option<AnyElement>,
     grip: Option<AnyElement>,
 }
 
-fn items(board: &Board, animate: bool) -> Vec<Item> {
+fn items(board: &Board, animate: bool, owner: &Entity<CanvasView>, cx: &App) -> Vec<Item> {
     let blocks = board.canvas.blocks.iter().filter_map(|block| {
         let slot = board.slots.get(&block.id)?;
         let age = slot
             .born
             .filter(|_| animate)
             .map_or(1., |born| (born.elapsed().as_secs_f32() / FADE).min(1.));
+        let panel = owner.read(cx).panel(owner.clone(), block, &slot.view, cx);
         Some(Item {
+            panel,
             id: block.id.clone(),
             comments: block.comments.clone(),
             title: block.title.clone().map(SharedString::from),
@@ -101,16 +105,24 @@ fn measure(
     let mut element = div()
         .w(width)
         .opacity(item.age)
-        .children(item.title.clone().map(|title| {
-            div()
-                .pb(px(10. * zoom))
-                .text_size(px(15. * zoom))
-                .line_height(px(20. * zoom))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(theme::text())
-                .child(title)
-        }))
-        .child(item.view.clone())
+        .children(
+            item.title
+                .clone()
+                .filter(|_| item.panel.is_none())
+                .map(|title| {
+                    div()
+                        .pb(px(10. * zoom))
+                        .text_size(px(15. * zoom))
+                        .line_height(px(20. * zoom))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme::text())
+                        .child(title)
+                }),
+        )
+        .child(match &item.panel {
+            Some(p) => p.element(&item.id, zoom),
+            None => item.view.clone().into_any_element(),
+        })
         .children(item.comments.iter().map(|note| {
             div()
                 .mt(px(8. * zoom))
@@ -239,6 +251,16 @@ impl Element for Surface {
     ) -> Prepaint {
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let animate = !cx.reduce_motion();
+        self.0.update(cx, |v, cx| {
+            let board = v.board.read(cx);
+            v.editors.retain(|id, d| {
+                board.slots.contains_key(id)
+                    && board
+                        .block(id)
+                        .is_some_and(|b| d.matches_block(b, board.slots[id].revision))
+            });
+            v.folded.retain(|id| board.slots.contains_key(id));
+        });
         let view = self.0.read(cx);
         let board = view.board.read(cx);
         let linked = board
@@ -246,7 +268,8 @@ impl Element for Surface {
             .blocks
             .iter()
             .any(|b| !b.connections.is_empty());
-        let items = items(board, animate);
+        let items = items(board, animate, &self.0, cx);
+        let agents = board.working();
         let (busy, touched) = (board.busy(), board.touched.clone());
         let zoom = view.camera.zoom;
         let cells: Vec<_> = items.iter().map(|item| item.cell).collect();
@@ -275,6 +298,13 @@ impl Element for Surface {
         let now = Instant::now();
         self.0.update(cx, |view, cx| {
             view.bounds = bounds;
+            let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+            if view.camera.size != size {
+                view.camera.resize(size);
+                let scale = view.camera.zoom;
+                let board = view.board.clone();
+                cx.defer(move |cx| board.update(cx, |b, cx| b.set_scale(scale, cx)));
+            }
             let covered = view.covered.get();
             let block = touched
                 .filter(|_| view.follow)
@@ -391,6 +421,7 @@ impl Element for Surface {
             .collect();
         self.0.update(cx, |view, _| view.rects = painted);
 
+        let mut editor_frames: Vec<super::inline::EditorFrame> = vec![];
         let (blocks, toolbar, grip) =
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 let mut blocks = vec![];
@@ -407,6 +438,14 @@ impl Element for Surface {
                     let origin = window.pixel_snap_point(view.origin(rect) + rise);
                     let color = if view.slide.is_some() {
                         None
+                    } else if let Some((lane, _, _)) =
+                        agents.iter().find(|(_, id, _)| id == &item.id)
+                    {
+                        Some(if *lane == 0 {
+                            theme::accent()
+                        } else {
+                            theme::good()
+                        })
                     } else if item.selected || view.board.read(cx).highlighted.contains(&item.id) {
                         Some(theme::accent())
                     } else if view.hovered.as_ref() == Some(&item.id) {
@@ -421,6 +460,17 @@ impl Element for Surface {
                     } else {
                         transparent_black()
                     };
+                    // Overlapping pinned blocks must remain above earlier native children.
+                    for frame in &mut editor_frames {
+                        frame.exclude(area);
+                    }
+                    if let Some(p) = &item.panel {
+                        let start = origin + point(px(0.), px(super::inline::HEADER * zoom));
+                        let region =
+                            Bounds::new(start, size(px(rect.w * zoom), px(p.height * zoom)));
+                        editor_frames
+                            .push(super::inline::EditorFrame::new(item.id.clone(), region));
+                    }
                     element.prepaint_at(origin, window, cx);
                     blocks.push(Painted {
                         element,
@@ -467,7 +517,77 @@ impl Element for Surface {
                 });
                 (blocks, toolbar, grip)
             });
+        CanvasView::layout_editors(&self.0, editor_frames, window, cx);
+        let mut pointers = vec![];
+        for lane in 0..2 {
+            let agent = agents.iter().find(|(i, _, _)| *i == lane);
+            let Some((_, id, status)) = agent else {
+                self.0.update(cx, |v, _| v.cursors[lane] = None);
+                continue;
+            };
+            let view = self.0.read(cx);
+            let Some(rect) = view.rect(id) else { continue };
+            if view.slide.is_some() || !rect.intersects(&visible) {
+                continue;
+            }
+            let origin = view.origin(&rect);
+            let x = (origin.x + px(rect.w * zoom - 165.))
+                .min(bounds.right() - px(180.))
+                .max(bounds.left());
+            let y = (origin.y - px(19.)).max(bounds.top() + px(6.));
+            let target = point(x, y);
+            let at = self.0.update(cx, |v, _| {
+                let mut pos = target;
+                if animate && let Some((old, last)) = v.cursors[lane] {
+                    let t = 1. - (-14. * now.duration_since(last).as_secs_f32()).exp();
+                    pos = old + (target - old) * t;
+                }
+                v.cursors[lane] = Some((pos, now));
+                pos
+            });
+            let tint = if lane == 0 {
+                theme::accent()
+            } else {
+                theme::good()
+            };
+            let wave = if animate {
+                window.request_animation_frame();
+                (now.duration_since(self.0.read(cx).agent_start)
+                    .as_secs_f32()
+                    * 3.)
+                    .sin()
+            } else {
+                0.
+            };
+            let mut cursor = div()
+                .flex()
+                .gap(px(2.))
+                .items_start()
+                .child(ui::icon("agent-pointer", 19., tint))
+                .child(
+                    div()
+                        .mt(px(8.))
+                        .max_w(px(152.))
+                        .rounded(px(9.))
+                        .px(px(9.))
+                        .py(px(4.))
+                        .bg(tint)
+                        .text_color(gpui::white())
+                        .text_size(px(11.))
+                        .truncate()
+                        .child(status.clone()),
+                )
+                .into_any_element();
+            cursor.prepaint_as_root(
+                at + point(px(3. * wave), px(wave * 2.)),
+                size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
+                window,
+                cx,
+            );
+            pointers.push(cursor);
+        }
         Prepaint {
+            pointers,
             hitbox,
             blocks,
             toolbar,
@@ -512,6 +632,9 @@ impl Element for Surface {
                 block.element.paint(window, cx);
             }
             self.0.read(cx).paint_visual(window, cx);
+            for pointer in &mut prepaint.pointers {
+                pointer.paint(window, cx);
+            }
             for element in prepaint.grip.iter_mut().chain(&mut prepaint.toolbar) {
                 element.paint(window, cx);
             }

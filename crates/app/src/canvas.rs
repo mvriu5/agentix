@@ -1,6 +1,7 @@
 //! Shows a board: moving around on it, and selecting, dragging and resizing blocks.
 
 mod connections;
+mod inline;
 mod navigation;
 mod surface;
 mod visual;
@@ -79,6 +80,9 @@ struct Measured {
 }
 
 pub struct CanvasView {
+    pub(crate) editors: HashMap<String, crate::browser::Drawer>,
+    pub(crate) folded: std::collections::HashSet<String>,
+    pub(crate) blocked: bool,
     board: Entity<Board>,
     input: Entity<Input>,
     focus: FocusHandle,
@@ -103,6 +107,8 @@ pub struct CanvasView {
     rects: Vec<(String, Rect)>,
     bounds: Bounds<Pixels>,
     frame: Option<Instant>,
+    agent_start: Instant,
+    cursors: [Option<(Point<Pixels>, Instant)>; 2],
     _subscriptions: Vec<Subscription>,
 }
 
@@ -146,6 +152,9 @@ impl CanvasView {
             }),
         ];
         Self {
+            editors: HashMap::new(),
+            folded: Default::default(),
+            blocked: false,
             board,
             input,
             focus: cx.focus_handle(),
@@ -166,6 +175,8 @@ impl CanvasView {
             rects: vec![],
             bounds: Bounds::default(),
             frame: None,
+            agent_start: Instant::now(),
+            cursors: [None; 2],
             _subscriptions: subscriptions,
         }
     }
@@ -178,7 +189,7 @@ impl CanvasView {
         cx.notify();
     }
 
-    fn zoom_to(&mut self, at: (f32, f32), zoom: f32, cx: &mut Context<Self>) {
+    pub(crate) fn zoom_to(&mut self, at: (f32, f32), zoom: f32, cx: &mut Context<Self>) {
         self.follow = false;
         self.camera.zoom_at(at, zoom);
         self.zoomed(cx);
@@ -197,6 +208,21 @@ impl CanvasView {
         self.zoomed(cx);
     }
 
+    pub(crate) fn web_scroll(
+        &mut self,
+        delta: (f32, f32),
+        at: (f32, f32),
+        zoom: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if zoom {
+            self.zoom_to(at, self.camera.zoom * (-delta.1 * 0.002).exp(), cx);
+        } else {
+            self.follow = false;
+            self.camera.pan(-delta.0, -delta.1);
+            cx.notify();
+        }
+    }
     fn scroll(&mut self, e: &ScrollEvent, cx: &mut Context<Self>) {
         let delta = e.delta.pixel_delta(px(32.));
         let (mut dx, mut dy) = (f32::from(delta.x), f32::from(delta.y));
@@ -219,7 +245,7 @@ impl CanvasView {
 
     // Mouse
 
-    fn local(&self, position: Point<Pixels>) -> (f32, f32) {
+    pub(crate) fn local(&self, position: Point<Pixels>) -> (f32, f32) {
         let p = position - self.bounds.origin;
         (p.x.into(), p.y.into())
     }
@@ -280,7 +306,13 @@ impl CanvasView {
             && let Some(rect) = self.rect(id)
         {
             let (x, y) = self.canvas_point(e.position);
-            let title_height = if block.title.is_some() { 30. } else { 0. };
+            let title_height = if self.editors.contains_key(id) {
+                inline::HEADER
+            } else if block.title.is_some() {
+                30.
+            } else {
+                0.
+            };
             if rect.contains(x, y) && y >= rect.y + title_height {
                 return;
             }

@@ -66,7 +66,7 @@ pub(super) fn run(
     inbox.read(child.stdout.take());
     let mut pipe = child.stdin.take();
     if let Some(input) = pipe.as_mut() {
-        let _ = write_prompt(input, &request.prompt);
+        let _ = write_images(input, &request.prompt, &request.images);
     }
     let mut session = None;
     let mut end = None;
@@ -147,8 +147,21 @@ pub(super) fn run(
 }
 
 fn write_prompt(input: &mut impl Write, text: &str) -> io::Result<()> {
-    let message =
-        json!({"type":"user","message":{"role":"user","content":[{"type":"text","text":text}]}});
+    write_images(input, text, &[])
+}
+fn write_images(input: &mut impl Write, text: &str, images: &[String]) -> io::Result<()> {
+    let mut content = vec![json!({"type":"text","text":text})];
+    for image in images {
+        if let Some((mime, data)) = image
+            .strip_prefix("data:")
+            .and_then(|v| v.split_once(";base64,"))
+        {
+            content.push(
+                json!({"type":"image","source":{"type":"base64","media_type":mime,"data":data}}),
+            );
+        }
+    }
+    let message = json!({"type":"user","message":{"role":"user","content":content}});
     writeln!(input, "{message}")?;
     input.flush()
 }

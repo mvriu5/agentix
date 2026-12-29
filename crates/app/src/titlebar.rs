@@ -9,7 +9,7 @@ use gpui::{
 
 pub fn titlebar(
     title: impl Into<SharedString>,
-    open: bool,
+    side: f32,
     toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     window: &Window,
 ) -> impl IntoElement {
@@ -30,21 +30,51 @@ pub fn titlebar(
         .w_full()
         .h(px(TITLEBAR))
         .bg(theme::surface())
+        .child({
+            let inset = if cfg!(target_os = "macos") { 80. } else { 10. };
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h_full()
+                .w(px(side.max(inset + 36.)))
+                .pl(px(inset))
+                .overflow_hidden()
+                .when(side > inset + 36., |d| {
+                    d.border_r_1()
+                        .border_color(theme::border())
+                        .bg(theme::subtle().opacity(0.48))
+                })
+                .child(
+                    ui::button("title")
+                        .flex_none()
+                        .size(px(30.))
+                        .rounded(px(7.))
+                        .justify_center()
+                        .hover(|el| el.bg(theme::border().opacity(0.45)))
+                        .child(ui::icon("sidebar", 16., theme::muted()))
+                        .tooltip(ui::tooltip("Seitenleiste umschalten"))
+                        .on_click(toggle),
+                )
+                .when(side > inset + 112., |d| {
+                    d.child(
+                        div()
+                            .ml_2()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .opacity((side / 260.).min(1.))
+                            .child("Agentix"),
+                    )
+                })
+        })
         .child(
-            ui::button("title")
-                .ml(px(if cfg!(target_os = "macos") { 80. } else { 8. }))
-                .h(px(28.))
+            div()
+                .ml(px(12.))
                 .max_w(px(360.))
-                .px(px(8.))
-                .gap(px(4.))
-                .rounded(px(7.))
-                .when(open, |el| el.bg(theme::subtle()))
-                .hover(|el| el.bg(theme::subtle()))
+                .truncate()
                 .text_size(px(13.))
                 .font_weight(FontWeight::MEDIUM)
-                .child(div().truncate().child(title.into()))
-                .child(ui::icon("chevron", 14., theme::muted()))
-                .on_click(toggle),
+                .child(title.into()),
         )
         // GPUI turns these areas into native hit tests, so snap layouts work.
         .child(

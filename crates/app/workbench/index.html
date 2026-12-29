@@ -161,7 +161,7 @@
             }
             .scroll {
                 overflow: auto;
-                max-height: 62vh;
+                max-height: calc(var(--vh, 1vh) * 62);
             }
             img,
             video,
@@ -181,7 +181,7 @@
             img,
             video {
                 object-fit: contain;
-                max-height: 66vh;
+                max-height: calc(var(--vh, 1vh) * 66);
                 margin: auto;
             }
             details {
@@ -272,12 +272,81 @@
                     }
                 }
             }
+            .sheet td {
+                padding: 0;
+                border: 1px solid #e4e9ef;
+            }
+            .sheet input {
+                min-width: 110px;
+                width: 100%;
+                border: 0;
+                border-radius: 0;
+                background: white;
+                font-variant-numeric: tabular-nums;
+            }
+            .sheet input:focus {
+                outline: 2px solid #3980db;
+                outline-offset: -2px;
+            }
+            .sheet th {
+                background: #f4f7fb;
+                position: sticky;
+                top: 0;
+                z-index: 1;
+            }
+            .sheet tr th:first-child {
+                left: 0;
+                min-width: 38px;
+            }
+            #notice {
+                z-index: 2000;
+            }
+            dialog p {
+                overflow-wrap: anywhere;
+            }
+
+            body.inline {
+                background: white;
+                overflow: hidden;
+            }
+            body.inline #root {
+                position: absolute;
+                margin: 0;
+                max-width: none;
+                overflow: auto;
+                overscroll-behavior: contain;
+                border: 1px solid var(--line);
+                border-radius: 12px;
+                padding: 12px;
+                scrollbar-width: thin;
+            }
+            body.inline section {
+                box-shadow: none;
+                padding: 14px;
+            }
+            body.inline #root > section:only-child {
+                padding: 4px;
+                border: none;
+            }
+            body.inline #root > section {
+                margin-bottom: 10px;
+            }
+            body.inline .scroll {
+                scrollbar-width: thin;
+            }
+            body.inline .sheet input {
+                min-width: 88px;
+            }
+            body.inline .split {
+                grid-template-columns: repeat(auto-fit, minmax(min(290px, 100%), 1fr));
+            }
         </style>
     </head>
     <body>
         <main id="root">Wird geladen …</main>
         <div id="notice" role="status"></div>
         <script src="/vendor.js"></script>
+        <script src="/tools.js"></script>
         <script src="/app.js"></script>
     </body>
 </html>

@@ -766,8 +766,18 @@ impl Render for Input {
             input.replace(input.selected.clone(), "", cx);
         }))
         .on_action(cx.listener(|input, _: &Paste, _, cx| {
-            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                input.insert(&text, cx);
+            if let Some(item) = cx.read_from_clipboard() {
+                if input.binding.is_none()
+                    && input.multiline
+                    && item
+                        .entries()
+                        .iter()
+                        .any(|e| matches!(e, gpui::ClipboardEntry::Image(_)))
+                {
+                    cx.propagate();
+                } else if let Some(text) = item.text() {
+                    input.insert(&text, cx);
+                }
             }
         }))
         .on_action(cx.listener(|input, _: &Newline, _, cx| input.insert("\n", cx)))

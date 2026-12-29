@@ -30,8 +30,8 @@ const EXAMPLES: [(&str, &str); 3] = [
     ),
 ];
 
-pub fn width(window: &Window) -> f32 {
-    (f32::from(window.viewport_size().width) - 48.).min(WIDTH)
+pub fn width(window: &Window, side: f32) -> f32 {
+    (f32::from(window.viewport_size().width) - side - 48.).clamp(0., WIDTH)
 }
 
 impl Shell {
@@ -59,7 +59,7 @@ impl Shell {
             .child(
                 div()
                     .relative()
-                    .w(px(width(window)))
+                    .w(px(width(window, self.sidebar.width())))
                     .flex()
                     .flex_col()
                     .gap(px(8.))
@@ -77,6 +77,7 @@ impl Shell {
                                 })),
                         )
                     })
+                    .children(self.smart_row(cx))
                     .children(self.notices(cx))
                     .child(self.field(cx)),
             )
@@ -102,6 +103,7 @@ impl Shell {
                     window.prevent_default();
                 }),
             )
+            .children(self.attachment_row(cx))
             .children(self.selection_chip(cx))
             .child(
                 div()
@@ -243,7 +245,8 @@ impl Shell {
 
     fn send_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let busy = self.board.read(cx).busy();
-        let empty = self.input.read(cx).text().trim().is_empty();
+        let empty = self.input.read(cx).text().trim().is_empty()
+            && self.board.read(cx).attachments.is_empty();
         // A follow-up can be sent while a reply is still streaming.
         let stops = busy && empty;
         let (id, icon, tip) = if stops {

@@ -47,6 +47,8 @@ pub struct Request {
     pub effort: Option<String>,
     pub system: String,
     pub prompt: String,
+    /// User-confirmed image attachments as data URLs. Never parsed from prompt text.
+    pub images: Vec<String>,
     /// Session to continue, from an earlier `Event::Session`.
     pub session: Option<String>,
     /// Folder the agent may read.

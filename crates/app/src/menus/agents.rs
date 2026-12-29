@@ -23,7 +23,8 @@ impl Shell {
         let agents = Provider::ALL.map(|provider| self.agent_row(provider, cx));
         let models = self.model_rows(cx);
         let size = window.viewport_size();
-        let left = (f32::from(size.width) - composer::width(window)) / 2.;
+        let side = self.sidebar.width();
+        let left = (f32::from(size.width) + side - composer::width(window, side)) / 2.;
         let height = f32::from(size.height) - composer::PILL_TOP - 60.;
         let popover = ui::popover()
             .absolute()

@@ -47,7 +47,7 @@ pub enum BlockEvent {
     Edited(String),
     /// An ordinary web link was clicked.
     Preview(String),
-    /// The user requested a sandboxed iframe in the preview drawer.
+    /// The user requested a sandboxed iframe on the canvas.
     Embed(String),
     /// The content changed its size by itself, for example a loaded image.
     Resized,
@@ -107,6 +107,17 @@ impl BlockView {
     }
 
     /// Called for every streamed change, so it must be cheap when little changed.
+    pub fn tool_spec(&self) -> Option<&Value> {
+        if self.kind == Kind::Tool
+            && !self.streaming
+            && self.problem.is_none()
+            && let Content::Interactive(data) = &self.content
+        {
+            Some(data)
+        } else {
+            None
+        }
+    }
     pub fn set_block(&mut self, block: &Block, cx: &mut Context<Self>) {
         self.set_resolved(block, &block.body, cx);
     }

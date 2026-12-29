@@ -34,7 +34,7 @@ Changes any JSON block with a JSON merge patch. Objects merge, arrays are replac
 text: Markdown with headings, lists, tables, quotes, code, bold, italic and links. No HTML, no images.
 
 iframe: {"src":"https://example.org/embed","label":"Interactive demo","description":"Explore the timeline."}
-Use only for requested embeds with a known public HTTPS embed URL. Use a literal src and optional short label and description. Never add credentials, private data, HTML, scripts or srcdoc. The user clicks the card to load a sandboxed iframe in the right drawer. Some sites prohibit framing. Use ordinary Markdown links for sources or direct page previews.
+Use only for requested embeds with a known public HTTPS embed URL. Use a literal src and optional short label and description. Never add credentials, private data, HTML, scripts or srcdoc. The user clicks the card to load a sandboxed iframe inside that canvas block. Some sites prohibit framing. Use ordinary Markdown links for sources or direct page previews.
 
 chart: one JSON object.
 {"kind":"line","x":["Jan","Feb","Mär"],"series":[{"name":"2026","data":[12,18.5,null]}],"unit":"€"}

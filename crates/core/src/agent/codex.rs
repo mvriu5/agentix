@@ -261,7 +261,13 @@ impl<W: Write> Client<'_, W> {
                     .unwrap_or_default()
                     .to_owned();
                 out.send(Event::Session(self.thread.clone()));
-                let input = json!([{"type":"text","text":self.request.prompt}]);
+                let mut input = vec![json!({"type":"text","text":self.request.prompt})];
+                input.extend(
+                    self.request
+                        .images
+                        .iter()
+                        .map(|url| json!({"type":"image","url":url})),
+                );
                 let mut params = json!({"threadId":self.thread,"input":input});
                 if let Some(effort) = &self.request.effort {
                     params["effort"] = json!(effort);
@@ -374,6 +380,7 @@ mod tests {
     fn steer_during_startup_waits_for_the_turn_and_handles_a_late_receipt() {
         for accepted in [true, false] {
             let request = Request {
+                images: vec![],
                 provider: ME,
                 model: None,
                 effort: None,
@@ -437,6 +444,7 @@ mod tests {
 
     fn replay(sample: &str, session: Option<&str>) -> (Vec<Event>, Option<End>, String) {
         let request = Request {
+            images: vec![],
             provider: ME,
             model: None,
             effort: Some("high".into()),

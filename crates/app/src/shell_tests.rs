@@ -409,3 +409,84 @@ fn toolbox_marquee_and_ink(cx: &mut TestAppContext) {
     t.board(cx, |b| assert!(!b.block("a").unwrap().marks.is_empty()));
     assert!(t.text(cx).contains("markierter Bereich"));
 }
+
+#[gpui::test]
+fn sidebar_is_closed_by_default_and_stays_open_across_canvases(cx: &mut TestAppContext) {
+    let (t, cx) = open(cx);
+    assert!(!t.shell.read_with(cx, |s, _| s.sidebar.open));
+    cx.simulate_click(point(px(22.), px(19.)), Modifiers::none());
+    cx.run_until_parked();
+    assert!(t.shell.read_with(cx, |s, _| s.sidebar.open));
+    cx.simulate_keystrokes("ctrl-n");
+    cx.run_until_parked();
+    assert!(t.shell.read_with(cx, |s, _| s.sidebar.open));
+    cx.simulate_click(point(px(22.), px(19.)), Modifiers::none());
+    assert!(!t.shell.read_with(cx, |s, _| s.sidebar.open));
+}
+
+#[gpui::test]
+fn paste_image_is_a_draft_not_an_automatic_message(cx: &mut TestAppContext) {
+    let (t, cx) = open(cx);
+    cx.update(|_, cx| {
+        let image = gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            include_bytes!("../assets/agentix.png").to_vec(),
+        );
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&image));
+    });
+    cx.simulate_keystrokes("ctrl-v");
+    t.board(cx, |b| {
+        assert_eq!(b.attachments.len(), 1);
+        assert!(!b.busy());
+    });
+}
+
+#[gpui::test]
+fn profile_is_anchored_below_the_canvas_list(cx: &mut TestAppContext) {
+    let (t, cx) = open(cx);
+    cx.simulate_keystrokes("ctrl-b");
+    cx.run_until_parked();
+    cx.simulate_click(point(px(68.), px(865.)), Modifiers::none());
+    assert!(
+        t.shell
+            .read_with(cx, |s, _| matches!(s.menu, Menu::Profile))
+    );
+    cx.simulate_keystrokes("escape");
+    assert!(
+        t.shell
+            .read_with(cx, |s, _| s.sidebar.open && !s.menu.is_open())
+    );
+}
+
+#[gpui::test]
+fn editors_mount_in_the_canvas_without_opening_a_drawer(cx: &mut TestAppContext) {
+    let tools = ["whiteboard", "spreadsheet"]
+        .into_iter()
+        .map(|name| Block {
+            id: name.into(),
+            kind: agentix_core::model::Kind::Tool,
+            width: Width::Half,
+            body: serde_json::json!({"tool":name,"state":{}}).to_string(),
+            ..Default::default()
+        })
+        .collect();
+    let (t, cx) = open_blocks(cx, tools);
+    t.shell.read_with(cx, |s, cx| {
+        assert!(s.browser.is_none());
+        assert_eq!(s.canvas.read(cx).editors.len(), 2);
+    });
+    cx.simulate_keystrokes("ctrl-b");
+    cx.run_until_parked();
+    t.shell.read_with(cx, |s, cx| {
+        assert!(s.browser.is_none());
+        assert_eq!(s.canvas.read(cx).editors.len(), 2);
+    });
+    t.shell.update_in(cx, |s, _, cx| {
+        s.board
+            .update(cx, |b, cx| b.delete(&["whiteboard".to_owned()], cx));
+    });
+    cx.run_until_parked();
+    assert!(t.shell.read_with(cx, |s, cx| {
+        !s.canvas.read(cx).editors.contains_key("whiteboard")
+    }));
+}

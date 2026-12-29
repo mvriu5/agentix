@@ -146,6 +146,7 @@ fn fetch(src: Source) -> Option<Value> {
         .ok()?;
     let response = client
         .get(src.url)
+        .header("User-Agent", "Agentix")
         .header("Accept", "application/json")
         .send()
         .ok()?;

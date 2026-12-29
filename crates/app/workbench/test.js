@@ -1,5 +1,5 @@
 // Injected only by the ignored Windows integration test.
-if (document.querySelector("#root button") && !window.testing) {
+if (document.querySelector("#root button") && document.body.classList.contains("inline") && !window.testing) {
     window.testing = true
     ;(async () => {
         const check = (flag, label) => {
@@ -7,11 +7,51 @@ if (document.querySelector("#root button") && !window.testing) {
         }
         document.querySelector("#root button").click()
         check(state.x === 2, "app event")
+        check(root.style.top === "-20px" && root.style.left === "-10px" && root.style.width === "900px" && root.style.height === "600px", "Canvas bounds")
+        root.dispatchEvent(new WheelEvent("wheel", { ctrlKey: true, deltaY: -90, bubbles: true, cancelable: true }))
         function reset(spec = {}) {
             root.replaceChildren()
             d = spec
             state = d.state = {}
         }
+        reset({ cells: { A1: "5", A2: 7, B1: "=SUM(A1:A2)*2", C1: "=C1" } })
+        spreadsheet()
+        let table = root.querySelectorAll("td input")
+        check(table[1].value === "24" && table[2].value.startsWith("#"), "Spreadsheet")
+        table[0].focus()
+        table[0].value = "8"
+        table[0].dispatchEvent(new Event("input"))
+        check(table[1].value === "30", "Recalculation")
+        reset({
+            tasks: [
+                { id: "a", label: "One", start: "2026-01-01", days: 4 },
+                { id: "b", label: "Two", after: "a", start: "2026-01-02", days: 2 },
+            ],
+        })
+        gantt()
+        root.querySelectorAll("button")[1].click()
+        check(state.tasks[1].start === "2026-01-05", "Schedule")
+        reset()
+        circuit()
+        check(root.textContent.includes("5.000 V"), "Circuit")
+        reset()
+        whiteboard()
+        let board = root.querySelector("canvas"),
+            rect = board.getBoundingClientRect()
+        board.setPointerCapture = () => {}
+        for (let event of ["pointerdown", "pointermove", "pointerup"])
+            board.dispatchEvent(new PointerEvent(event, { clientX: rect.left + (event === "pointerdown" ? 40 : 90), clientY: rect.top + 50 }))
+        check(state.strokes[0].points.length === 2, "Whiteboard")
+        reset({ markers: [{ label: "Berlin", lat: 52, lon: 13 }] })
+        await globe()
+        check(root.textContent.includes("Berlin"), "Globe")
+        reset({ items: [{ html: "A" }, { html: "B" }] })
+        await comparison()
+        check(root.querySelectorAll("iframe").length === 2, "Slider")
+        reset({ book: { active: 0, profiles: [{ name: "Studio", links: [] }] } })
+        settings()
+        root.querySelectorAll("button")[1].click()
+        check(root.textContent.includes("+ Integration"), "Settings")
         reset({ text: "**Title**" })
         documentEditor()
         check(root.querySelector("strong")?.textContent === "Title", "Markdown")

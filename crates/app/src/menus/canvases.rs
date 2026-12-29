@@ -1,6 +1,6 @@
 //! Opens, renames and deletes saved canvases.
 
-use super::{Menu, appear, row};
+use super::row;
 use crate::{
     board::Board,
     input::{Input, InputEvent},
@@ -18,6 +18,9 @@ const UNTITLED: &str = "Ohne Titel";
 
 #[derive(Default)]
 pub struct Canvases {
+    pub open: bool,
+    progress: f32,
+    last: Option<std::time::Instant>,
     entries: Vec<Entry>,
     special: Row,
     error: Option<String>,
@@ -36,77 +39,146 @@ enum Row {
     Delete(String),
 }
 
+impl Canvases {
+    pub fn animate(&mut self) {
+        self.last = Some(std::time::Instant::now());
+    }
+    pub fn width(&self) -> f32 {
+        let x = self.progress;
+        x * x * (3. - 2. * x) * 260.
+    }
+}
 impl Shell {
     pub fn toggle_canvases(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.menu, Menu::Canvases(_)) {
-            self.close_menu(window, cx);
-        } else {
+        self.close_menu(window, cx);
+        self.sidebar.open = !self.sidebar.open;
+        self.sidebar.animate();
+        if self.sidebar.open {
             self.list_canvases(None, cx);
         }
+        cx.notify();
+    }
+    pub fn sidebar_width(&mut self, window: &mut Window, cx: &mut Context<Self>) -> f32 {
+        let side = &mut self.sidebar;
+        let target = if side.open { 1. } else { 0. };
+        if cx.reduce_motion() {
+            side.progress = target;
+        }
+        if side.progress != target {
+            let now = std::time::Instant::now();
+            let elapsed = side
+                .last
+                .replace(now)
+                .map_or(0., |t| now.duration_since(t).as_secs_f32());
+            side.progress =
+                (side.progress + elapsed * if side.open { 4.6 } else { -5.6 }).clamp(0., 1.);
+            window.request_animation_frame();
+        }
+        side.width()
     }
 
     /// Shows the menu with fresh entries. Unsaved changes are written first.
-    fn list_canvases(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+    pub fn list_canvases(&mut self, error: Option<String>, cx: &mut Context<Self>) {
         for board in self.boards() {
             board.update(cx, |board, _| board.flush());
         }
-        self.menu = Menu::Canvases(Canvases {
-            entries: self.prefs.read(cx).store.list(),
-            special: Row::None,
-            error,
-        });
+        self.sidebar.entries = self.prefs.read(cx).store.list();
+        self.sidebar.special = Row::None;
+        self.sidebar.error = error;
+
         cx.notify();
     }
 
-    pub(super) fn canvases(
-        &self,
-        menu: &Canvases,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let height = f32::from(window.viewport_size().height) - 120.;
-        let rows: Vec<_> = menu
-            .entries
+    pub fn sidebar_view(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+        let menu = &self.sidebar;
+        let mut entries = menu.entries.clone();
+        let current = self.board.read(cx);
+        if !entries.iter().any(|e| e.id == current.id)
+            && (!current.canvas.blocks.is_empty() || current.busy())
+        {
+            entries.insert(
+                0,
+                Entry {
+                    id: current.id.clone(),
+                    title: current.canvas.title.clone(),
+                    modified: 0,
+                },
+            );
+        }
+        let rows = entries
             .iter()
             .enumerate()
-            .map(|(at, entry)| self.canvas_row(at, entry, &menu.special, cx))
-            .collect();
-        let shortcut = div()
-            .ml_auto()
-            .text_size(px(12.))
-            .text_color(theme::muted())
-            .child("Strg+N");
+            .map(|(i, e)| self.canvas_row(i, e, &menu.special, cx))
+            .collect::<Vec<_>>();
         let new = row("new-canvas")
-            .child(ui::icon("plus", 14., theme::muted()))
+            .h(px(36.))
+            .bg(theme::surface())
+            .border_1()
+            .border_color(theme::border())
+            .child(ui::icon("plus", 15., theme::text()))
             .child("Neuer Canvas")
-            .child(shortcut)
-            .on_click(cx.listener(|shell, _, window, cx| shell.open(None, window, cx)));
-        let popover = ui::popover()
-            .absolute()
-            .top(px(0.))
-            .left(px(8.))
-            .w(px(320.))
-            .child(new)
-            .children(menu.error.clone().map(|error| {
+            .child(
                 div()
-                    .px(px(8.))
-                    .py(px(6.))
-                    .text_color(theme::bad())
-                    .child(error)
-            }))
-            .when(!rows.is_empty(), |el| {
-                el.child(ui::separator()).child(
-                    div()
-                        .id("canvases")
-                        .flex()
-                        .flex_col()
-                        .gap(px(1.))
-                        .max_h(px(height.clamp(120., 420.)))
-                        .overflow_y_scroll()
-                        .children(rows),
-                )
-            });
-        appear("canvases-menu", popover)
+                    .ml_auto()
+                    .text_color(theme::muted())
+                    .text_size(px(11.))
+                    .child("Strg+N"),
+            )
+            .on_click(cx.listener(|s, _, w, cx| s.open(None, w, cx)));
+        let name = self.prefs.read(cx).settings.profiles.active_name();
+        let profile = row("sidebar-profile")
+            .h(px(48.))
+            .child(self.profile_button(cx))
+            .child(div().flex_1().min_w_0().truncate().child(name))
+            .child(ui::icon("chevron", 14., theme::muted()))
+            .on_click(cx.listener(|s, _, _, cx| s.toggle_profile(cx)));
+        div()
+            .flex_none()
+            .overflow_hidden()
+            .w(px(width))
+            .h_full()
+            .border_r_1()
+            .border_color(theme::border())
+            .bg(theme::subtle().opacity(0.48))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .w(px(260.))
+                    .h_full()
+                    .p_2()
+                    .gap_2()
+                    .text_size(px(13.))
+                    .opacity((width / 260.).powf(1.6))
+                    .child(new)
+                    .child(
+                        div()
+                            .px_2()
+                            .mt_3()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme::muted())
+                            .child("Meine Canvases"),
+                    )
+                    .children(
+                        menu.error
+                            .clone()
+                            .map(|s| div().text_color(theme::bad()).child(s)),
+                    )
+                    .child(
+                        div()
+                            .id("canvases")
+                            .min_h_0()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .overflow_y_scroll()
+                            .children(rows),
+                    )
+                    .child(profile),
+            )
+            .into_any_element()
     }
 
     fn canvas_row(
@@ -138,7 +210,12 @@ impl Shell {
         let current = self.board.read(cx).id == id;
         let busy = |b: &Entity<Board>| b.read(cx).id == id && b.read(cx).busy();
         let working = self.boards().any(busy);
-        let title = entry.title.clone().unwrap_or_else(|| UNTITLED.into());
+        let title = if current {
+            self.board.read(cx).canvas.title.clone()
+        } else {
+            entry.title.clone()
+        }
+        .unwrap_or_else(|| UNTITLED.into());
         let group = SharedString::from(format!("canvas-{at}"));
         let (rename, delete) = (entry.clone(), id.clone());
         let rename = cx.listener(move |shell, _, window, cx| {
@@ -160,7 +237,7 @@ impl Shell {
             .group(group)
             .flex_none()
             .pr(px(3.))
-            .when(current, |el| el.bg(theme::subtle()))
+            .when(current, |el| el.bg(theme::surface()))
             .when(working, |el| {
                 let dot = div().flex_none().size(px(6.)).rounded_full();
                 el.child(dot.bg(theme::accent()))
@@ -209,10 +286,8 @@ impl Shell {
     }
 
     fn set_row(&mut self, special: Row, cx: &mut Context<Self>) {
-        if let Menu::Canvases(menu) = &mut self.menu {
-            menu.special = special;
-            cx.notify();
-        }
+        self.sidebar.special = special;
+        cx.notify();
     }
 
     fn start_rename(&mut self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) {
@@ -270,9 +345,7 @@ impl Shell {
     /// Shows the first row as if one of its buttons had been clicked.
     #[cfg(debug_assertions)]
     pub fn debug_row(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Menu::Canvases(menu) = &self.menu else {
-            return;
-        };
+        let menu = &self.sidebar;
         match menu.entries.first().cloned() {
             Some(entry) if name == "rename" => self.start_rename(&entry, window, cx),
             Some(entry) => self.set_row(Row::Delete(entry.id), cx),
