@@ -28,13 +28,28 @@ impl Default for Book {
         Self {
             active: 0,
             profiles: vec![Profile {
-                name: "Persönlich".into(),
+                name: local_name(),
                 links: vec![],
             }],
         }
     }
 }
+fn local_name() -> String {
+    ["USERNAME", "USER"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .find(|n| !n.trim().is_empty())
+        .map(|n| n.trim().chars().take(60).collect())
+        .unwrap_or_else(|| "Lokales Profil".into())
+}
 impl Book {
+    pub fn identify(&mut self) {
+        if let Some(first) = self.profiles.first_mut()
+            && first.name == "Persönlich"
+        {
+            first.name = local_name();
+        }
+    }
     pub fn active_name(&self) -> String {
         self.profiles
             .get(self.active)
@@ -66,6 +81,51 @@ impl Book {
     }
 }
 impl Shell {
+    #[cfg(any(windows, target_os = "macos"))]
+    fn load_accounts(&self, handle: std::rc::Weak<Session>, cx: &mut Context<Self>) {
+        use agentix_core::agent::{Provider, Status};
+        let prefs = self.prefs.clone();
+        let jobs = Provider::ALL.map(|provider| {
+            let status = prefs
+                .read(cx)
+                .agents
+                .get(&provider)
+                .map(|a| a.status.clone());
+            cx.background_spawn(async move {
+                let mut info = provider.account().unwrap_or_else(|| {
+                    let reason = match status {
+                        Some(Status::Missing) => "Nicht installiert",
+                        Some(Status::SignedOut) => "Nicht angemeldet",
+                        _ => "Kontodaten nicht verfügbar",
+                    };
+                    json!({"error":reason})
+                });
+                info["provider"] = json!(provider.name());
+                (provider, info)
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let mut accounts = vec![];
+            for job in jobs {
+                let (provider, mut info) = job.await;
+                if provider == Provider::Claude {
+                    prefs.read_with(cx, |p, _| {
+                        info["windows"] = json!(p.claude_windows);
+                        info["tokens"] = json!(p.claude_tokens);
+                    });
+                }
+                accounts.push(info);
+            }
+            let _ = this.update(cx, |s, _| {
+                if let Some(session) = handle.upgrade()
+                    && let Some(d) = s.browser.as_ref().filter(|d| d.owns(&session))
+                {
+                    d.show_accounts(json!(accounts));
+                }
+            });
+        })
+        .detach();
+    }
     pub fn toggle_profile(&mut self, cx: &mut Context<Self>) {
         self.browser = None;
         self.menu = if matches!(self.menu, Menu::Profile) {
@@ -95,7 +155,7 @@ impl Shell {
             .child(initials)
             .into_any_element()
     }
-    pub fn settings_drawer(&mut self, links: bool, cx: &mut Context<Self>) {
+    pub fn settings_drawer(&mut self, tab: &str, cx: &mut Context<Self>) {
         self.menu = Menu::None;
         let mut book = self.prefs.read(cx).settings.profiles.clone();
         if !book.valid() {
@@ -107,9 +167,7 @@ impl Shell {
             revision: Default::default(),
             tx,
             files: vec![],
-            data:
-                json!({"tool":"settings","book":book,"tab":if links{"Integrationen"}else{"Profil"}})
-                    .to_string(),
+            data: json!({"tool":"settings","book":book,"tab":tab}).to_string(),
         });
         self.browser = Some(Drawer::tool("Einstellungen".into(), session.clone()));
         let handle = Rc::downgrade(&session);
@@ -117,6 +175,11 @@ impl Shell {
         cx.spawn(async move|this,cx|{
  while let Ok(raw)=rx.recv().await{
  let Ok(msg)=serde_json::from_str::<serde_json::Value>(&raw)else{continue};
+ #[cfg(any(windows,target_os="macos"))]
+ if msg["accounts"]==true{
+    let _=this.update(cx,|s,cx|s.load_accounts(handle.clone(),cx));
+    continue;
+ }
  if let Some(data)=msg.get("book")&&let Ok(next)=serde_json::from_value::<Book>(data.clone())&&next.valid(){
  let _=this.update(cx,|_,cx|prefs.update(cx,|p,cx|p.change(cx,|s|s.profiles=next)));
  }

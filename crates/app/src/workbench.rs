@@ -332,6 +332,9 @@ impl Shell {
                                     s.canvas.update(cx, |v, cx| v.zoom_step(key != "-", cx))
                                 }
                                 "Escape" => {
+                                    if s.canvas.read(cx).slide.is_some() {
+                                        s.canvas.update(cx, |v, cx| v.present(None, cx));
+                                    }
                                     s.focus_draft = true;
                                     cx.notify();
                                 }

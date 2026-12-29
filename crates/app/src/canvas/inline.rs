@@ -40,6 +40,7 @@ impl EditorFrame {
 pub(super) const HEADER: f32 = 36.;
 pub(super) struct Panel {
     pub height: f32,
+    pub focused: bool,
     pub name: String,
     pub actions: Vec<Value>,
     pub owner: Entity<CanvasView>,
@@ -74,6 +75,26 @@ impl Panel {
                     .on_click(move |_, _, cx| {
                         let board = owner.read(cx).board.clone();
                         board.update(cx, |b, cx| b.action(&key, &a, cx));
+                    }),
+            );
+        }
+        if !self.focused {
+            let view = owner.clone();
+            let id = key.clone();
+            head = head.child(
+                ui::button(gpui::SharedString::from(format!("focus-tool-{id}")))
+                    .p_1()
+                    .rounded(px(6. * z))
+                    .hover(|b| b.bg(theme::subtle()))
+                    .child(ui::icon("expand", 14. * z, theme::muted()))
+                    .tooltip(ui::tooltip("Auf Fenstergröße erweitern"))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, w, cx| {
+                        w.focus(&view.focus_handle(cx), cx);
+                        view.read(cx)
+                            .board
+                            .clone()
+                            .update(cx, |_, cx| cx.emit(BoardEvent::FocusTool(id.clone())));
                     }),
             );
         }
@@ -136,11 +157,38 @@ impl CanvasView {
         let height = match kind {
             "quiz" | "theme" => 360.,
             "audio" => 420.,
-            "spreadsheet" | "whiteboard" | "gantt" | "model" | "globe" | "circuit" => 530.,
+            "spreadsheet" | "gantt" => 560.,
+            "whiteboard" | "model" | "globe" | "circuit" => 610.,
             _ => 480.,
         };
+        // Older grids were pinned at compact preview heights. Fit the live
+        // editor into its row so the next native child cannot cover its controls.
+        let mut height: f32 = height;
+        if let Some(space) = b.space.filter(|_| b.pin.is_none()) {
+            height = height.min((space.bottom - space.top - HEADER - 12.).max(360.));
+        }
+        if let Some(pin) = b.pin.filter(|_| b.dashboard.is_none()) {
+            for next in self
+                .board
+                .read(cx)
+                .canvas
+                .blocks
+                .iter()
+                .filter_map(|block| block.pin)
+            {
+                let gap = next.y - pin.y;
+                if gap >= 350.
+                    && next.x < pin.x + pin.w.unwrap_or(360.)
+                    && pin.x < next.x + next.w.unwrap_or(360.)
+                {
+                    height = height.min(gap - HEADER - crate::layout::GAP);
+                }
+            }
+        }
         let title = b.title.clone().unwrap_or_else(|| kind.to_owned());
+        let focused = self.slide.as_ref() == Some(&b.id);
         Some(Panel {
+            focused,
             height,
             name: title,
             actions: spec["actions"]

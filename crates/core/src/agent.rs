@@ -1,5 +1,6 @@
 //! Runs Claude Code and Codex as child processes.
 
+mod account;
 mod claude;
 mod cli;
 mod codex;
@@ -57,6 +58,8 @@ pub struct Request {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    ClaudeWindow(serde_json::Value),
+    ClaudeTokens(u64),
     Session(String),
     /// A piece of the reply. Separate messages are separated by a newline.
     Text(String),

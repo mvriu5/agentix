@@ -16,6 +16,8 @@ pub struct Prefs {
     pub settings: Settings,
     /// Missing while the first check runs.
     pub agents: HashMap<Provider, Agent>,
+    pub claude_tokens: u64,
+    pub claude_windows: Vec<serde_json::Value>,
     checks: Vec<Task<()>>,
     saving: Option<Task<()>>,
 }
@@ -23,7 +25,13 @@ pub struct Prefs {
 impl Prefs {
     pub fn new(store: Arc<Store>) -> Self {
         Self {
-            settings: store.settings(),
+            settings: {
+                let mut settings = store.settings();
+                settings.profiles.identify();
+                settings
+            },
+            claude_tokens: 0,
+            claude_windows: vec![],
             store,
             agents: HashMap::new(),
             checks: vec![],
@@ -71,6 +79,18 @@ impl Prefs {
             if let Err(error) = self.store.save_settings(version, &self.settings) {
                 eprintln!("Einstellungen nicht gespeichert: {error}");
             }
+        }
+    }
+
+    pub fn record(&mut self, event: &agentix_core::agent::Event) {
+        use agentix_core::agent::Event;
+        match event {
+            Event::ClaudeTokens(n) => self.claude_tokens = self.claude_tokens.saturating_add(*n),
+            Event::ClaudeWindow(v) => {
+                self.claude_windows.retain(|w| w["minutes"] != v["minutes"]);
+                self.claude_windows.push(v.clone());
+            }
+            _ => {}
         }
     }
 

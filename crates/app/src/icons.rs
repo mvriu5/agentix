@@ -54,6 +54,9 @@ pub struct Icons;
 
 impl AssetSource for Icons {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        if path == "agentix.png" {
+            return Ok(Some(Cow::Borrowed(include_bytes!("../assets/agentix.png"))));
+        }
         Ok(find(path).map(|svg| Cow::Borrowed(svg.as_bytes())))
     }
 

@@ -55,6 +55,7 @@ impl Rect {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cell {
     span: u32,
+    editor: bool,
     pub width: f32,
     pin: Option<(f32, f32)>,
     space: Option<Space>,
@@ -63,7 +64,9 @@ pub struct Cell {
 
 impl Cell {
     pub fn of(block: &Block) -> Self {
+        let editor = block.kind == Kind::Tool;
         let span = match block.width {
+            _ if editor && block.pin.is_none() => 12,
             Width::Third => 4,
             Width::Half => 6,
             Width::TwoThirds => 8,
@@ -76,6 +79,7 @@ impl Cell {
         };
         Self {
             span,
+            editor,
             width: block.pin.and_then(|p| p.w).unwrap_or(natural),
             pin: block.pin.map(|p| (p.x, p.y)),
             space: block.space,
@@ -96,7 +100,11 @@ fn vacancy(space: Space, occupied: &[Rect], width: f32, min: f32, h: f32) -> Rec
     loop {
         let mut x = space.left;
         let mut next = f32::INFINITY;
-        let mut best = Rect { y, h, ..Default::default() };
+        let mut best = Rect {
+            y,
+            h,
+            ..Default::default()
+        };
         let mut consider = |left: f32, right: f32| {
             let w = width.min(right - left);
             if w < min - 0.01 {
@@ -125,7 +133,12 @@ fn vacancy(space: Space, occupied: &[Rect], width: f32, min: f32, h: f32) -> Rec
             return best;
         }
         if !next.is_finite() {
-            return Rect { x: space.left, y, w: width, h };
+            return Rect {
+                x: space.left,
+                y,
+                w: width,
+                h,
+            };
         }
         y = next;
     }
@@ -178,7 +191,9 @@ pub fn arrange(cells: &[Cell], mut measure: impl FnMut(usize, f32) -> f32) -> Ve
     let mut bottom: f32 = 0.;
     for (row, i) in dashboards {
         let rect = &mut rects[i];
-        if let Some(last) = previous && last.id == row.id {
+        if let Some(last) = previous
+            && last.id == row.id
+        {
             if row.row != last.row {
                 top = bottom + row.gap.clamp(0., 1024.);
             }
@@ -206,7 +221,7 @@ pub fn arrange(cells: &[Cell], mut measure: impl FnMut(usize, f32) -> f32) -> Ve
         // Inspect a shallow strip before measuring. A wide chart may use a
         // smaller side gap, but never shrink into an unreadable sliver.
         let width = cell.width.min((space.right - space.left).max(180.));
-        let min = width.min(360.);
+        let min = width.min(if cell.editor { 840. } else { 360. });
         let hint = vacancy(aligned, &occupied, width, min, 96.);
         let w = if hint.y < space.bottom { hint.w } else { width };
         let h = measure(i, w);
@@ -224,6 +239,42 @@ pub fn arrange(cells: &[Cell], mut measure: impl FnMut(usize, f32) -> f32) -> Ve
 mod tests {
     use super::*;
     use agentix_core::model::Pin;
+
+    #[test]
+    fn tools_use_a_readable_width_but_respect_manual_sizes() {
+        let mut tool = cell(Kind::Tool, Width::Third, None);
+        tool.space = Some(Space {
+            left: 0.,
+            top: 0.,
+            right: 1100.,
+            bottom: 800.,
+        });
+        let pin = cell(
+            Kind::Chart,
+            Width::Half,
+            Some(Pin {
+                x: 0.,
+                y: 0.,
+                w: Some(580.),
+            }),
+        );
+        let result = flow(&[pin, tool], &[250., 500.]);
+        assert_eq!(result[1].w, 1100.);
+        assert!(result[1].y >= 250.);
+        assert_eq!(
+            cell(
+                Kind::Tool,
+                Width::Full,
+                Some(Pin {
+                    x: 0.,
+                    y: 0.,
+                    w: Some(516.)
+                })
+            )
+            .width,
+            516.
+        );
+    }
 
     fn flow(cells: &[Cell], heights: &[f32]) -> Vec<Rect> {
         arrange(cells, |i, _| heights[i])
@@ -288,7 +339,12 @@ mod tests {
     fn centre_zoom_prefers_the_side_but_can_use_space_above() {
         let old = cell(Kind::Chart, Width::Full, None);
         let mut new = old;
-        new.space = Some(Space { left: -200., top: -350., right: 1900., bottom: 600. });
+        new.space = Some(Space {
+            left: -200.,
+            top: -350.,
+            right: 1900.,
+            bottom: 600.,
+        });
         let rects = flow(&[old, new], &[600., 250.]);
         assert_eq!((rects[1].x, rects[1].y), (COLUMN + GAP, 0.));
         new.space.as_mut().unwrap().right = COLUMN;
@@ -299,10 +355,25 @@ mod tests {
     #[test]
     fn side_gap_limits_width_before_measurement_and_skips_pins() {
         let mut chart = cell(Kind::Chart, Width::Full, None);
-        chart.space = Some(Space { left: 0., top: 100., right: 1800., bottom: 900. });
-        let pin = cell(Kind::Chart, Width::Full, Some(Pin {x: 0., y: 80., w: None}));
+        chart.space = Some(Space {
+            left: 0.,
+            top: 100.,
+            right: 1800.,
+            bottom: 900.,
+        });
+        let pin = cell(
+            Kind::Chart,
+            Width::Full,
+            Some(Pin {
+                x: 0.,
+                y: 80.,
+                w: None,
+            }),
+        );
         let rects = arrange(&[chart, pin], |i, width| {
-            if i == 0 { assert_eq!(width, 568.); }
+            if i == 0 {
+                assert_eq!(width, 568.);
+            }
             500.
         });
         assert_eq!(rects[0].x, 1232.);
@@ -315,7 +386,12 @@ mod tests {
     fn fills_a_gap_on_the_left_and_wraps_if_both_sides_are_full() {
         let old = cell(Kind::Chart, Width::Full, None);
         let mut new = old;
-        new.space = Some(Space { left: -650., top: 0., right: 1200., bottom: 500. });
+        new.space = Some(Space {
+            left: -650.,
+            top: 0.,
+            right: 1200.,
+            bottom: 500.,
+        });
         let rects = flow(&[old, new, new], &[400., 400., 100.]);
         assert_eq!(rects[1].x, -650.);
         assert_eq!(rects[1].right(), -GAP);
@@ -358,7 +434,15 @@ mod tests {
         };
         let pinned = cell(Kind::Chart, Width::Full, Some(pin));
         let rects = flow(&[half, pinned, half], &[100., 100., 100.]);
-        assert_eq!(rects[1], Rect { x: -50., y: 900., w: 200., h: 100. });
+        assert_eq!(
+            rects[1],
+            Rect {
+                x: -50.,
+                y: 900.,
+                w: 200.,
+                h: 100.
+            }
+        );
         assert_eq!(rects[2].y, 0.);
     }
 

@@ -251,7 +251,24 @@ fn read(value: &Value, session: &mut Option<String>, out: &mut Output) -> Option
             }
         }
         "user" => out.activity("Denkt nach"),
+        "rate_limit_event" => {
+            if let Some(window) = super::account::claude_window(&value["rate_limit_info"]) {
+                out.send(Event::ClaudeWindow(window));
+            }
+        }
         "result" => {
+            let tokens = [
+                "input_tokens",
+                "output_tokens",
+                "cache_creation_input_tokens",
+                "cache_read_input_tokens",
+            ]
+            .iter()
+            .filter_map(|k| value["usage"][*k].as_u64())
+            .fold(0u64, u64::saturating_add);
+            if tokens > 0 {
+                out.send(Event::ClaudeTokens(tokens));
+            }
             if value["is_error"] != false {
                 return Some(Err(format!(
                     "{}\n{}\n{}",

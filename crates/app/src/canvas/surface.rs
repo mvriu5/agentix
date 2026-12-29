@@ -268,7 +268,14 @@ impl Element for Surface {
             .blocks
             .iter()
             .any(|b| !b.connections.is_empty());
-        let items = items(board, animate, &self.0, cx);
+        let mut items = items(board, animate, &self.0, cx);
+        for item in &mut items {
+            if let Some(panel) = item.panel.as_mut().filter(|p| p.focused) {
+                item.cell.width = (f32::from(bounds.size.width) - 64.).max(260.);
+                panel.height =
+                    (f32::from(bounds.size.height) - 134. - super::inline::HEADER).max(240.);
+            }
+        }
         let agents = board.working();
         let (busy, touched) = (board.busy(), board.touched.clone());
         let zoom = view.camera.zoom;
@@ -284,6 +291,7 @@ impl Element for Surface {
                 .read(cx)
                 .heights
                 .get(&item.id)
+                .filter(|m| m.panel_height == item.panel.as_ref().map(|p| p.height))
                 .filter(|known| known.revision == item.revision && known.width == width);
             if let Some(known) = known {
                 known.height
@@ -327,6 +335,15 @@ impl Element for Surface {
                 ..Default::default()
             };
             let content = rects.iter().fold(column, |all, rect| all.union(rect));
+            if view.rects.is_empty()
+                && view.slide.is_none()
+                && !busy
+                && let Some(first) = rects.first()
+                && !rects.iter().any(|r| r.intersects(&view.camera.visible()))
+            {
+                view.camera.reveal(first, covered);
+                view.camera.step(0., false);
+            }
             if view.slide.is_none() {
                 view.camera.clamp(&content, covered);
             }
@@ -392,6 +409,7 @@ impl Element for Surface {
                 }
                 view.shown.insert(item.id.clone(), (rect.x, rect.y));
                 let measured = Measured {
+                    panel_height: item.panel.as_ref().map(|p| p.height),
                     revision: item.revision,
                     width: rect.w,
                     height: rect.h,

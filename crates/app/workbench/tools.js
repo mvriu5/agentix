@@ -103,9 +103,10 @@ function spreadsheet() {
         if (e.key === "Enter") fields[active].focus()
     }
     let wrap = el(root, "section", null, "scroll")
-    wrap.style.maxHeight = "calc(var(--vh,1vh) * 77)"
+    wrap.classList.add("sheet-view")
     let table = el(wrap, "table", null, "sheet"),
         h = el(table, "tr")
+    table.style.minWidth = 44 + cols * 96 + "px"
     el(h, "th", "")
     for (let x = 0; x < cols; x++) el(h, "th", key(x, 0)[0])
     function refresh() {
@@ -138,7 +139,11 @@ function spreadsheet() {
         for (let x = 0; x < cols; x++) {
             let k = key(x, y),
                 f = (fields[k] = field(el(r, "td"), "", (v) => edit(k, v)))
+            f.setAttribute("aria-label", k)
             f.onfocus = () => {
+                wrap.querySelectorAll(".current").forEach((n) => n.classList.remove("current"))
+                h.children[x + 1].classList.add("current")
+                r.firstElementChild.classList.add("current")
                 active = k
                 label.textContent = k
                 formula.value = f.value = cells[k] ?? ""
@@ -191,6 +196,7 @@ function gantt() {
         box = el(root, "section", null, "scroll"),
         editor = card(root),
         selected = 0
+    box.classList.add("schedule")
     const storeTasks = () => change({ tasks })
     function draw() {
         box.replaceChildren()
@@ -201,7 +207,7 @@ function gantt() {
         let wrap = el(box, "div")
         wrap.style.width = days * zoom + 190 + "px"
         let header = el(wrap, "div")
-        header.style.cssText = "height:32px;position:relative"
+        header.style.cssText = "height:32px;position:sticky;top:0;background:white;z-index:3"
         for (let i = 0; i < days; i += Math.ceil(85 / zoom)) {
             let s = el(header, "small", iso(base + i).slice(5))
             s.style.cssText = "position:absolute;left:" + (190 + i * zoom) + "px"
@@ -332,10 +338,10 @@ function gantt() {
 }
 
 function stage() {
-    let canvas = el(root, "canvas", null, "stage")
+    let canvas = el(el(root, "div", null, "drawing"), "canvas", null, "stage")
     canvas.width = 1440
     canvas.height = 840
-    canvas.style.cssText = "max-height:calc(var(--vh,1vh) * 74);width:100%;height:auto;touch-action:none;cursor:crosshair;background:white;border-radius:16px"
+    canvas.style.cssText = "width:100%;height:auto;touch-action:none;cursor:crosshair;background:white;border-radius:16px"
     let xy = (e) => {
         let b = canvas.getBoundingClientRect()
         return [Math.round(((e.clientX - b.left) * 1440) / b.width), Math.round(((e.clientY - b.top) * 840) / b.height)]
@@ -435,6 +441,7 @@ async function comparison() {
     let bar = row(root),
         box = card(root),
         wrap = el(box, "div")
+    box.classList.add("compare-view")
     wrap.style.cssText =
         "position:relative;height:calc(var(--vh,1vh) * 64);overflow:hidden;border-radius:12px;touch-action:none;cursor:ew-resize;background:#eef2f6"
     let sources = d.items || [],
@@ -926,13 +933,64 @@ function circuit() {
 function settings() {
     let book = d.book,
         tab = d.tab || "Profil"
+    let accounts,
+        loading = false
+    window.showAccounts = (values) => {
+        loading = false
+        accounts = values
+        if (tab === "Nutzung") draw()
+    }
+    function refreshAccounts() {
+        if (loading) return
+        loading = true
+        send({ accounts: true })
+    }
+    function usage() {
+        if (!accounts) refreshAccounts()
+        let bar = row(root)
+        bar.classList.add("spread")
+        el(bar, "strong", "Verbundene Konten")
+        btn(bar, loading ? "Wird geladen …" : "Aktualisieren", () => {
+            refreshAccounts()
+            draw()
+        }).disabled = loading
+        for (const a of accounts || []) {
+            let box = card(root),
+                heading = row(box)
+            heading.classList.add("spread")
+            el(heading, "strong", a.provider)
+            if (a.plan) el(heading, "small", String(a.plan).toUpperCase())
+            if (a.error) {
+                el(box, "p", a.error)
+                continue
+            }
+            el(box, "p", a.email || "Konto verbunden")
+            let windows = (a.windows || []).filter((w) => !w.reset || w.reset * 1000 > Date.now())
+            for (const w of windows) {
+                let line = row(box)
+                line.classList.add("spread")
+                el(line, "span", w.minutes === 10080 ? "7 Tage" : !w.minutes ? "Limit" : w.minutes % 60 ? w.minutes + " Min." : w.minutes / 60 + " Stunden")
+                if (Number.isFinite(w.percent)) {
+                    el(line, "strong", Math.round(w.percent) + " % genutzt")
+                    let track = el(box, "progress")
+                    track.max = 100
+                    track.value = w.percent
+                    track.setAttribute("aria-label", "Genutztes Kontingent")
+                } else el(line, "small", w.blocked ? "Limit erreicht" : "Keine Prozentangabe")
+                if (w.reset) el(box, "p", "Nächster Reset am " + new Date(w.reset * 1000).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" }))
+            }
+            if (!windows.length) el(box, "p", "Der Anbieter meldet derzeit kein Nutzungslimit.")
+            if (a.tokens != null) el(box, "small", a.tokens.toLocaleString("de-DE") + " Token in Agentix seit dem Start, inkl. Cache")
+        }
+        el(root, "small", "Die verbundenen CLI-Konten gelten für alle lokalen Profile.")
+    }
     function saveBook() {
         send({ book })
     }
     function draw() {
         root.replaceChildren()
         let tabs = row(root)
-        for (const name of ["Profil", "Integrationen"])
+        for (const name of ["Profil", "Integrationen", "Nutzung"])
             btn(
                 tabs,
                 name,
@@ -942,6 +1000,7 @@ function settings() {
                 },
                 tab === name ? "on" : ""
             )
+        if (tab === "Nutzung") return usage()
         const c = card(root),
             current = book.profiles[book.active]
         el(c, "small", "AKTIVES PROFIL")

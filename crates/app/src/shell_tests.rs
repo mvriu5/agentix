@@ -420,7 +420,7 @@ fn sidebar_is_closed_by_default_and_stays_open_across_canvases(cx: &mut TestAppC
     cx.simulate_keystrokes("ctrl-n");
     cx.run_until_parked();
     assert!(t.shell.read_with(cx, |s, _| s.sidebar.open));
-    cx.simulate_click(point(px(22.), px(19.)), Modifiers::none());
+    cx.simulate_click(point(px(235.), px(19.)), Modifiers::none());
     assert!(!t.shell.read_with(cx, |s, _| s.sidebar.open));
 }
 
@@ -489,4 +489,42 @@ fn editors_mount_in_the_canvas_without_opening_a_drawer(cx: &mut TestAppContext)
     assert!(t.shell.read_with(cx, |s, cx| {
         !s.canvas.read(cx).editors.contains_key("whiteboard")
     }));
+}
+#[gpui::test]
+fn pinned_sheet_reopens_in_view_with_its_data(cx: &mut TestAppContext) {
+    let sheet = Block {
+        id: "sheet".into(),
+        kind: agentix_core::model::Kind::Tool,
+        body: serde_json::json!({"tool":"spreadsheet","state":{"cells":{"A1":"saved"}}})
+            .to_string(),
+        pin: Some(agentix_core::model::Pin {
+            x: 3400.,
+            y: 1800.,
+            w: Some(516.),
+        }),
+        ..Default::default()
+    };
+    let (t, cx) = open_blocks(cx, vec![sheet]);
+    let view = t.shell.read_with(cx, |s, cx| {
+        let v = s.canvas.read(cx);
+        assert!(v.editors.contains_key("sheet"));
+        v.viewpoint()
+    });
+    cx.simulate_keystrokes("ctrl-n");
+    t.shell
+        .update_in(cx, |s, w, cx| s.open(Some("1".into()), w, cx));
+    cx.run_until_parked();
+    t.shell.read_with(cx, |s, cx| {
+        let v = s.canvas.read(cx);
+        assert_eq!(v.viewpoint(), view);
+        assert!(v.editors.contains_key("sheet"));
+        assert!(
+            s.board
+                .read(cx)
+                .block("sheet")
+                .unwrap()
+                .body
+                .contains("saved")
+        );
+    });
 }

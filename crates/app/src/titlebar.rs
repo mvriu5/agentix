@@ -45,6 +45,22 @@ pub fn titlebar(
                         .border_color(theme::border())
                         .bg(theme::subtle().opacity(0.48))
                 })
+                .when(side > inset + 112., |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .items_center()
+                            .gap_2()
+                            .pl_1()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .opacity((side / 260.).min(1.))
+                            .child(gpui::img("agentix.png").size(px(23.)))
+                            .child("Agentix"),
+                    )
+                    .pr(px(10.))
+                })
                 .child(
                     ui::button("title")
                         .flex_none()
@@ -56,16 +72,6 @@ pub fn titlebar(
                         .tooltip(ui::tooltip("Seitenleiste umschalten"))
                         .on_click(toggle),
                 )
-                .when(side > inset + 112., |d| {
-                    d.child(
-                        div()
-                            .ml_2()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .opacity((side / 260.).min(1.))
-                            .child("Agentix"),
-                    )
-                })
         })
         .child(
             div()

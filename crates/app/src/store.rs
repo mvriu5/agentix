@@ -72,6 +72,7 @@ pub struct Settings {
     /// Folder the agent may read, if the user chose one.
     pub folder: Option<PathBuf>,
     pub last: Option<String>,
+    pub views: HashMap<String, [f32; 3]>,
     pub window: Option<Placement>,
 }
 
@@ -148,6 +149,15 @@ impl Store {
     }
 
     pub fn save_settings(&self, version: u64, settings: &Settings) -> io::Result<()> {
+        if !self.is_first() {
+            // A secondary window starts empty and must not replace the primary session.
+            let primary = self.settings();
+            let mut merged = settings.clone();
+            merged.last = primary.last;
+            merged.window = primary.window;
+            merged.views = primary.views;
+            return self.write(self.settings_path(), version, &merged);
+        }
         self.write(self.settings_path(), version, settings)
     }
 
@@ -347,7 +357,18 @@ pub mod tests {
         let temp = Temp::new();
         let first = temp.store();
         assert!(first.is_first());
-        assert!(!temp.store().is_first());
+        let secondary = temp.store();
+        assert!(!secondary.is_first());
+        let initial = Settings {
+            last: Some("one".into()),
+            ..Default::default()
+        };
+        first.save_settings(first.version(), &initial).unwrap();
+        secondary
+            .save_settings(secondary.version(), &Settings::default())
+            .unwrap();
+        assert_eq!(first.settings().last, initial.last);
+        drop(secondary);
         drop(first);
         assert!(temp.store().is_first());
     }

@@ -93,7 +93,21 @@ impl Shell {
         let last = prefs.read(cx).settings.last.clone();
         // Two windows must not write the same file, so a second one starts empty.
         let last = last.filter(|_| store.is_first());
-        let document = last.as_ref().and_then(|id| store.load(id));
+        let restored = last
+            .as_ref()
+            .and_then(|id| store.load(id).map(|d| (id.clone(), d)))
+            .or_else(|| {
+                store
+                    .is_first()
+                    .then(|| {
+                        store
+                            .list()
+                            .into_iter()
+                            .find_map(|e| store.load(&e.id).map(|d| (e.id, d)))
+                    })
+                    .flatten()
+            });
+        let (last, document) = restored.unzip();
         let id = last
             .filter(|_| document.is_some())
             .unwrap_or_else(|| store.new_id());
@@ -105,6 +119,7 @@ impl Shell {
         let covered = Rc::new(Cell::new(150.));
         let canvas =
             cx.new(|cx| CanvasView::new(board.clone(), input.clone(), covered.clone(), window, cx));
+        Self::restore_view(&canvas, &prefs, &board, cx);
         window.focus(&input.focus_handle(cx), cx);
         // The shell is gone with its window, so quitting would come too late to save.
         let shell = cx.weak_entity();
@@ -161,7 +176,40 @@ impl Shell {
         self.background.iter().chain(std::iter::once(&self.board))
     }
 
+    fn restore_view(
+        canvas: &Entity<CanvasView>,
+        prefs: &Entity<Prefs>,
+        board: &Entity<Board>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(view) = prefs
+            .read(cx)
+            .settings
+            .views
+            .get(&board.read(cx).id)
+            .copied()
+        {
+            canvas.update(cx, |v, cx| v.restore(view, cx));
+        }
+    }
+
+    fn remember_view(&self, cx: &mut Context<Self>) {
+        let b = self.board.read(cx);
+        if b.canvas.blocks.is_empty() {
+            return;
+        }
+        let id = b.id.clone();
+        let view = self.canvas.read(cx).viewpoint();
+        self.prefs.update(cx, |p, cx| {
+            p.change(cx, |s| {
+                s.views.insert(id.clone(), view);
+                s.last = Some(id);
+            })
+        });
+    }
+
     fn flush(&mut self, cx: &mut Context<Self>) {
+        self.remember_view(cx);
         for board in self.boards() {
             board.update(cx, |board, _| board.flush());
         }
@@ -204,6 +252,7 @@ impl Shell {
         if id.as_ref() == Some(&self.board.read(cx).id) {
             return cx.notify();
         }
+        self.remember_view(cx);
         let running = id.as_ref().and_then(|id| {
             let at = self.background.iter().position(|b| b.read(cx).id == *id)?;
             Some(self.background.remove(at))
@@ -234,6 +283,7 @@ impl Shell {
             let (input, covered) = (self.input.clone(), self.covered.clone());
             CanvasView::new(board.clone(), input, covered, window, cx)
         });
+        Self::restore_view(&self.canvas, &self.prefs, &board, cx);
         if self.sidebar.open {
             self.list_canvases(None, cx);
         }
@@ -272,6 +322,11 @@ impl Shell {
             self.board.update(cx, |board, _| board.discard());
             self.open(None, window, cx);
         }
+        self.prefs.update(cx, |p, cx| {
+            p.change(cx, |s| {
+                s.views.remove(id);
+            })
+        });
     }
 
     fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {

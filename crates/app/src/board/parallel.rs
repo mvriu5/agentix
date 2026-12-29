@@ -127,6 +127,10 @@ impl Board {
             return;
         }
         let ops = match event {
+            Event::ClaudeTokens(_) | Event::ClaudeWindow(_) => {
+                self.prefs.update(cx, |p, _| p.record(&event));
+                return;
+            }
             Event::Text(text) => {
                 pair.lanes[i].status = "Schreibt".into();
                 let ops = pair.lanes[i].parser.feed(&text);

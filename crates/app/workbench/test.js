@@ -14,8 +14,38 @@ if (document.querySelector("#root button") && document.body.classList.contains("
             d = spec
             state = d.state = {}
         }
+        function checkLayout(name) {
+            for (const [w, h] of [
+                [516, 330],
+                [1200, 560],
+            ]) {
+                window.fitCanvas(0, 0, w, h)
+                check(
+                    root.scrollWidth <= root.clientWidth + 1 && root.scrollHeight <= root.clientHeight + 1,
+                    name + " overflow " + [w, root.scrollWidth, root.scrollHeight]
+                )
+                const drawing = root.querySelector(".drawing canvas")
+                if (drawing) check(drawing.clientWidth > 150 && Math.abs(drawing.clientWidth / drawing.clientHeight - 12 / 7) < 0.04, name + " ratio")
+            }
+            window.fitCanvas(-10, -20, 900, 600)
+        }
         reset({ cells: { A1: "5", A2: 7, B1: "=SUM(A1:A2)*2", C1: "=C1" } })
         spreadsheet()
+        for (const [w, h] of [
+            [516, 330],
+            [900, 600],
+            [1200, 560],
+        ]) {
+            window.fitCanvas(0, 0, w, h)
+            const sheet = root.querySelector(".sheet-view")
+            check(root.scrollHeight <= root.clientHeight + 1 && root.scrollWidth <= root.clientWidth + 1, "Sheet outer overflow " + w)
+            check(
+                sheet.clientHeight > h - 130 && sheet.offsetWidth > w - 34,
+                "Sheet size " + [w, sheet.clientWidth, sheet.clientHeight, root.firstElementChild.clientHeight, getComputedStyle(sheet).padding]
+            )
+            check(sheet.scrollWidth > sheet.clientWidth === (w === 516), "Sheet columns " + w)
+        }
+        window.fitCanvas(-10, -20, 900, 600)
         let table = root.querySelectorAll("td input")
         check(table[1].value === "24" && table[2].value.startsWith("#"), "Spreadsheet")
         table[0].focus()
@@ -29,29 +59,41 @@ if (document.querySelector("#root button") && document.body.classList.contains("
             ],
         })
         gantt()
+        checkLayout("gantt")
         root.querySelectorAll("button")[1].click()
         check(state.tasks[1].start === "2026-01-05", "Schedule")
         reset()
         circuit()
+        checkLayout("circuit")
         check(root.textContent.includes("5.000 V"), "Circuit")
         reset()
         whiteboard()
+        checkLayout("whiteboard")
         let board = root.querySelector("canvas"),
             rect = board.getBoundingClientRect()
+        check(rect.width > 400 && Math.abs(rect.width / rect.height - 12 / 7) < 0.01, "Drawing scale")
         board.setPointerCapture = () => {}
         for (let event of ["pointerdown", "pointermove", "pointerup"])
             board.dispatchEvent(new PointerEvent(event, { clientX: rect.left + (event === "pointerdown" ? 40 : 90), clientY: rect.top + 50 }))
         check(state.strokes[0].points.length === 2, "Whiteboard")
         reset({ markers: [{ label: "Berlin", lat: 52, lon: 13 }] })
         await globe()
+        checkLayout("globe")
         check(root.textContent.includes("Berlin"), "Globe")
         reset({ items: [{ html: "A" }, { html: "B" }] })
         await comparison()
+        checkLayout("comparison")
         check(root.querySelectorAll("iframe").length === 2, "Slider")
         reset({ book: { active: 0, profiles: [{ name: "Studio", links: [] }] } })
         settings()
         root.querySelectorAll("button")[1].click()
         check(root.textContent.includes("+ Integration"), "Settings")
+        root.querySelectorAll("button")[2].click()
+        window.showAccounts([
+            { provider: "Codex", email: "test@example.org", windows: [{ minutes: 300, percent: 37 }] },
+            { provider: "Claude", tokens: 125 },
+        ])
+        check(root.querySelector("progress").value === 37 && root.textContent.includes("125 Token"), "Account usage")
         reset({ text: "**Title**" })
         documentEditor()
         check(root.querySelector("strong")?.textContent === "Title", "Markdown")

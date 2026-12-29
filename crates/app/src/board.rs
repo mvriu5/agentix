@@ -64,6 +64,7 @@ mod interactions;
 mod parallel;
 pub enum BoardEvent {
     OpenTool(String),
+    FocusTool(String),
     Draft(String),
     Choice(Vec<String>),
     Preview {
@@ -507,6 +508,9 @@ impl Board {
             return;
         }
         match event {
+            Event::ClaudeTokens(_) | Event::ClaudeWindow(_) => {
+                self.prefs.update(cx, |p, _| p.record(&event))
+            }
             Event::Session(id) => {
                 let session = Session::new(id, cwd.to_owned());
                 self.sessions.insert(reply.provider, session);

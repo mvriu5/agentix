@@ -300,6 +300,16 @@ impl Drawer {
         h.hidden = false;
     }
 
+    #[cfg(any(windows, target_os = "macos"))]
+    pub fn show_accounts(&self, accounts: serde_json::Value) {
+        if let Some(web) = &self.host.borrow().view {
+            let _ = web.evaluate_script(&format!(
+                "window.showAccounts?.(JSON.parse({}))",
+                serde_json::json!(accounts.to_string())
+            ));
+        }
+    }
+
     pub fn owns(&self, session: &Rc<crate::workbench::Session>) -> bool {
         self.work.as_ref().is_some_and(|w| Rc::ptr_eq(w, session))
     }
@@ -382,6 +392,11 @@ impl Shell {
     pub fn watch_links(board: &Entity<Board>, cx: &mut Context<Self>) -> Subscription {
         cx.subscribe(board, |s, _, event, cx| {
             match event {
+                BoardEvent::FocusTool(id) => {
+                    s.canvas.update(cx, |v, cx| v.present(Some(id.clone()), cx));
+                    cx.notify();
+                    return;
+                }
                 BoardEvent::OpenTool(id) => {
                     s.open_tool(id.clone(), cx);
                     return;
@@ -751,7 +766,8 @@ fn native_preview_mounts_iframe() {
                     });
                 }
             }
-            if !ok {
+            let temp = crate::store::tests::Temp::new();
+            if !ok || !restored_editors(cx, &temp).await {
                 done.store(false, Ordering::Release);
             }
             cx.update(|cx| cx.quit());
@@ -759,4 +775,120 @@ fn native_preview_mounts_iframe() {
         .detach();
     });
     assert!(ready.load(Ordering::Acquire));
+}
+
+/// A hidden native window reports a zero-sized viewport, so the fixture
+/// gives its canvas explicit dimensions and keeps the production shell alive.
+/// Start a real shell from disk with no current document pointer, then return
+/// to the board from a new canvas. Both WebViews must receive their own data.
+#[cfg(all(test, windows))]
+async fn restored_editors(cx: &mut gpui::AsyncApp, temp: &crate::store::tests::Temp) -> bool {
+    use crate::store::Document;
+    struct Fixture(Entity<Shell>);
+    impl gpui::Render for Fixture {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(1260.))
+                .h(px(860.))
+                .child(self.0.read(cx).canvas.clone())
+        }
+    }
+    use agentix_core::model::{Block, Kind, Pin};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    };
+    let store = Arc::new(temp.store());
+    let mut doc = Document::default();
+    for (i, name) in ["spreadsheet", "whiteboard"].into_iter().enumerate() {
+        doc.canvas.blocks.push(Block {
+            id: name.into(),
+            kind: Kind::Tool,
+            body: serde_json::json!({"tool":name,"state":{"cells":{"A1":"saved"}}}).to_string(),
+            pin: Some(Pin {
+                x: i as f32 * 550.,
+                y: 0.,
+                w: Some(516.),
+            }),
+            ..Default::default()
+        });
+    }
+    store.save("1", store.version(), &doc).unwrap();
+    let opened = cx.update(|cx| {
+        let bounds = Bounds::centered(None, gpui::size(px(1260.), px(860.)), cx);
+        cx.open_window(
+            gpui::WindowOptions {
+                show: false,
+                focus: false,
+                window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            },
+            move |window, cx| cx.new(|cx| Fixture(cx.new(|cx| Shell::new(store, window, cx)))),
+        )
+    });
+    let window = opened.await.unwrap();
+    for pass in 0..2 {
+        let ready = Arc::new(AtomicU8::new(0));
+        if pass == 1 {
+            window
+                .update(cx, |f, w, cx| {
+                    f.0.update(cx, |s, cx| {
+                        s.open(None, w, cx);
+                        s.open(Some("1".into()), w, cx);
+                    });
+                    cx.notify();
+                })
+                .unwrap();
+        }
+        for _ in 0..80 {
+            let handle: gpui::AnyWindowHandle = window.into();
+            handle
+                .update(cx, |_, w, cx| {
+                    let _ = w.draw(cx);
+                })
+                .unwrap();
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            window
+                .update(cx, |f, _, cx| {
+                    let s = f.0.read(cx);
+                    for (id, bit, script) in [
+                        (
+                            "spreadsheet",
+                            1,
+                            "document.querySelector('.sheet td input')?.value==='saved'",
+                        ),
+                        (
+                            "whiteboard",
+                            2,
+                            "document.querySelector('.drawing canvas')?.clientWidth>200",
+                        ),
+                    ] {
+                        if let Some(editor) = s.canvas.read(cx).editors.get(id)
+                            && let Some(view) = &editor.host.borrow().view
+                        {
+                            let ready = ready.clone();
+                            let _ = view.evaluate_script_with_callback(script, move |r| {
+                                if r == "true" {
+                                    ready.fetch_or(bit, Ordering::Release);
+                                }
+                            });
+                        }
+                    }
+                })
+                .unwrap();
+            if ready.load(Ordering::Acquire) == 3 {
+                break;
+            }
+        }
+        if ready.load(Ordering::Acquire) != 3 {
+            eprintln!(
+                "Restored editor check {pass}: {}",
+                ready.load(Ordering::Acquire)
+            );
+            return false;
+        }
+    }
+    true
 }

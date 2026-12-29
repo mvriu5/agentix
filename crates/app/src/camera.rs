@@ -55,6 +55,17 @@ impl Camera {
         self.fitted = true;
     }
 
+    pub fn restore(&mut self, [x, y, z]: [f32; 3]) {
+        if x.is_finite() && y.is_finite() && (MIN_ZOOM..=MAX_ZOOM).contains(&z) {
+            self.zoom = z;
+            self.x = x - self.size.0 / (2. * z);
+            self.y = y;
+            self.fitted = false;
+            self.destination = None;
+            self.target = None;
+        }
+    }
+
     pub fn resize(&mut self, size: (f32, f32)) {
         let change = size.0 - self.size.0;
         self.size = size;

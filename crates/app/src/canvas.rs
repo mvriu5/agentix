@@ -74,6 +74,7 @@ enum Zone {
 }
 
 struct Measured {
+    panel_height: Option<f32>,
     revision: u64,
     width: f32,
     height: f32,
@@ -124,6 +125,16 @@ fn view_size(window: &Window) -> (f32, f32) {
 }
 
 impl CanvasView {
+    pub fn viewpoint(&self) -> [f32; 3] {
+        let c = self.saved.as_ref().unwrap_or(&self.camera);
+        [c.x + c.size.0 / (2. * c.zoom), c.y, c.zoom]
+    }
+
+    pub fn restore(&mut self, view: [f32; 3], cx: &mut Context<Self>) {
+        self.camera.restore(view);
+        self.zoomed(cx);
+    }
+
     pub fn new(
         board: Entity<Board>,
         input: Entity<Input>,
@@ -140,7 +151,10 @@ impl CanvasView {
             cx.observe(&board, |_, _, cx| cx.notify()),
             cx.subscribe(&board, |view, _, event, _| match event {
                 BoardEvent::Sent => view.follow = true,
-                BoardEvent::Draft(_) | BoardEvent::OpenTool(_) | BoardEvent::Preview { .. } => {}
+                BoardEvent::FocusTool(_)
+                | BoardEvent::Draft(_)
+                | BoardEvent::OpenTool(_)
+                | BoardEvent::Preview { .. } => {}
                 BoardEvent::Choice(ids) => {
                     view.follow = false;
                     view.choice = ids.first().cloned();

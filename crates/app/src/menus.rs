@@ -60,11 +60,15 @@ impl Shell {
                             .truncate()
                             .child(prefs.active_name()),
                     );
-                for (i, name) in ["Einstellungen", "Integrationen"].into_iter().enumerate() {
-                    panel =
-                        panel.child(row(("profile", i)).child(name).on_click(
-                            cx.listener(move |s, _, _, cx| s.settings_drawer(i == 1, cx)),
-                        ));
+                for (i, name) in ["Einstellungen", "Integrationen", "Nutzung"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    panel = panel.child(row(("profile", i)).child(name).on_click(cx.listener(
+                        move |s, _, _, cx| {
+                            s.settings_drawer(if i == 0 { "Profil" } else { name }, cx)
+                        },
+                    )));
                 }
                 appear("profile-menu", panel)
             }
