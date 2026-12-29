@@ -82,6 +82,16 @@ pub struct Pin {
     pub w: Option<f32>,
 }
 
+/// Visible canvas area when this block was added. Unlike a pin this is a
+/// placement preference, so growing blocks can still make room for each other.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Space {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Block {
     pub id: String,
@@ -93,6 +103,8 @@ pub struct Block {
     pub body: String,
     #[serde(default)]
     pub pin: Option<Pin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<Space>,
     /// The agent is still writing `body`, so JSON and SVG may be incomplete.
     #[serde(skip)]
     pub streaming: bool,

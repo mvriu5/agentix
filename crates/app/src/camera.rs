@@ -79,6 +79,18 @@ impl Camera {
         }
     }
 
+    /// Exclude window chrome and the composer, in canvas coordinates.
+    pub fn placement_space(&self, covered: f32) -> agentix_core::model::Space {
+        let view = self.visible();
+        let side = 24. / self.zoom;
+        agentix_core::model::Space {
+            left: view.x + side,
+            top: view.y + TOP / self.zoom,
+            right: view.right() - side,
+            bottom: view.bottom() - covered / self.zoom,
+        }
+    }
+
     /// Zooms while the canvas point under `at` stays where it is.
     pub fn zoom_at(&mut self, at: (f32, f32), zoom: f32) {
         let (x, y) = self.to_canvas(at.0, at.1);

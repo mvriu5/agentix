@@ -3,7 +3,7 @@
 use super::{CanvasView, FRAME, GRIP, Measured};
 use crate::{
     board::Board,
-    layout::{COLUMN, Cell, Rect, flow},
+    layout::{COLUMN, Cell, Rect, arrange},
     ui,
 };
 use agentix_blocks::{BlockView, theme};
@@ -87,8 +87,8 @@ fn grip() -> AnyElement {
 }
 
 /// Lays a block out at its width and returns it with its height in canvas pixels.
-fn measure(item: &Item, zoom: f32, window: &mut Window, cx: &mut App) -> (AnyElement, f32) {
-    let width = px(item.cell.width * zoom);
+fn measure(item: &Item, width: f32, zoom: f32, window: &mut Window, cx: &mut App) -> (AnyElement, f32) {
+    let width = px(width * zoom);
     let mut element = div()
         .w(width)
         .opacity(item.age)
@@ -186,26 +186,24 @@ impl Element for Surface {
         let mut moving = items.iter().any(|item| item.age < 1.);
 
         // Heights: known ones are enough to find out what is in view.
-        let mut elements: Vec<Option<AnyElement>> = Vec::with_capacity(items.len());
-        let mut heights = Vec::with_capacity(items.len());
-        for item in &items {
+        let mut elements: Vec<Option<AnyElement>> = (0..items.len()).map(|_| None).collect();
+        let mut rects = arrange(&cells, |at, width| {
+            let item = &items[at];
             let known = self.0.read(cx).heights.get(&item.id).filter(|known| {
-                known.revision == item.revision && known.width == item.cell.width
+                known.revision == item.revision && known.width == width
             });
             if let Some(known) = known {
-                heights.push(known.height);
-                elements.push(None);
+                known.height
             } else {
-                let (element, height) = measure(item, zoom, window, cx);
-                heights.push(height);
-                elements.push(Some(element));
+                let (element, height) = measure(item, width, zoom, window, cx);
+                elements[at] = Some(element);
+                height
             }
-        }
-        let mut rects = flow(&cells, &heights);
+        });
 
         // Move the view.
         let now = Instant::now();
-        self.0.update(cx, |view, _| {
+        self.0.update(cx, |view, cx| {
             view.bounds = bounds;
             let covered = view.covered.get();
             let block = touched
@@ -224,21 +222,20 @@ impl Element for Surface {
             view.camera.clamp(&content, covered);
             let seconds = view.frame.map_or(0.016, |f| (now - f).as_secs_f32().min(0.05));
             moving |= view.camera.step(seconds, animate);
+            view.board.read(cx).viewport.set(Some(view.camera.placement_space(covered)));
         });
 
         // Draw what is in view. Its real height can differ a little at another zoom.
         let visible = self.0.read(cx).camera.visible().grow(MARGIN / zoom);
-        let mut changed = false;
         for (at, item) in items.iter().enumerate() {
             if elements[at].is_none() && rects[at].grow(FRAME).intersects(&visible) {
-                let (element, height) = measure(item, zoom, window, cx);
-                changed |= (height - heights[at]).abs() > 0.5;
-                heights[at] = height;
+                let rect = &mut rects[at];
+                let (element, height) = measure(item, rect.w, zoom, window, cx);
+                // Repack on the next frame with the corrected height.
+                moving |= (height - rect.h).abs() > 0.5;
+                rect.h = height;
                 elements[at] = Some(element);
             }
-        }
-        if changed {
-            rects = flow(&cells, &heights);
         }
 
         // Blocks glide to a new place instead of jumping there.
@@ -247,7 +244,7 @@ impl Element for Surface {
             let t = 1. - (-seconds * 18.).exp();
             let mut shown = std::mem::take(&mut view.shown);
             view.heights.clear();
-            for ((item, rect), height) in items.iter().zip(&mut rects).zip(&heights) {
+            for (item, rect) in items.iter().zip(&mut rects) {
                 if let Some(&(x, y)) = shown.get(&item.id)
                     && animate
                     && !view.held(&item.id)
@@ -260,8 +257,8 @@ impl Element for Surface {
                 view.shown.insert(item.id.clone(), (rect.x, rect.y));
                 let measured = Measured {
                     revision: item.revision,
-                    width: item.cell.width,
-                    height: *height,
+                    width: rect.w,
+                    height: rect.h,
                 };
                 view.heights.insert(item.id.clone(), measured);
             }

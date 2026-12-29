@@ -65,6 +65,16 @@ const UNDO_LIMIT: usize = 200;
 pub fn bind_keys(cx: &mut App) {
     let input = Some("Input");
     let multiline = Some("Input && multiline");
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
+        KeyBinding::new("cmd-a", SelectAll, input),
+        KeyBinding::new("cmd-c", Copy, input),
+        KeyBinding::new("cmd-x", Cut, input),
+        KeyBinding::new("cmd-v", Paste, input),
+        KeyBinding::new("alt-left", WordLeft, input),
+        KeyBinding::new("alt-right", WordRight, input),
+        KeyBinding::new("alt-backspace", BackspaceWord, input),
+    ]);
     cx.bind_keys([
         KeyBinding::new("backspace", Backspace, input),
         KeyBinding::new("shift-backspace", Backspace, input),

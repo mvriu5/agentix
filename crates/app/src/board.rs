@@ -10,7 +10,7 @@ use crate::{
 use agentix_blocks::{BlockEvent, BlockView};
 use agentix_core::{
     agent::{Event, Provider, Request},
-    model::{Block, Canvas, Pin},
+    model::{Block, Canvas, Pin, Space},
     protocol::{Op, Parser},
 };
 use gpui::{AppContext, Context, Entity, EventEmitter, Subscription, Task};
@@ -63,6 +63,8 @@ pub enum BoardEvent {
 pub struct Board {
     pub id: String,
     pub canvas: Canvas,
+    /// Updated by the surface without triggering another render.
+    pub viewport: std::cell::Cell<Option<Space>>,
     pub slots: HashMap<String, Slot>,
     pub selected: Vec<String>,
     pub queue: VecDeque<Message>,
@@ -98,6 +100,7 @@ impl Board {
         let mut board = Self {
             id,
             canvas: document.canvas,
+            viewport: Default::default(),
             slots: HashMap::new(),
             selected: vec![],
             queue: VecDeque::new(),
@@ -334,9 +337,15 @@ impl Board {
         }
         let mut touched: Vec<String> = vec![];
         for op in ops {
-            if let Some(id) = self.canvas.apply(op)
-                && touched.last() != Some(&id)
-            {
+            let count = self.canvas.blocks.len();
+            let Some(id) = self.canvas.apply(op) else { continue };
+            if self.canvas.blocks.len() > count {
+                let space = self.viewport.get();
+                if let Some(block) = self.block_mut(&id) {
+                    block.space = space;
+                }
+            }
+            if touched.last() != Some(&id) {
                 touched.push(id);
             }
         }

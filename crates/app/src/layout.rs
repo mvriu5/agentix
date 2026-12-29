@@ -1,6 +1,6 @@
 //! Places blocks on the canvas. All sizes are canvas pixels at 100 % zoom.
 
-use agentix_core::model::{Block, Kind, Width};
+use agentix_core::model::{Block, Kind, Space, Width};
 
 pub const COLUMN: f32 = 1200.;
 pub const GAP: f32 = 32.;
@@ -57,6 +57,7 @@ pub struct Cell {
     span: u32,
     pub width: f32,
     pin: Option<(f32, f32)>,
+    space: Option<Space>,
 }
 
 impl Cell {
@@ -76,6 +77,7 @@ impl Cell {
             span,
             width: block.pin.and_then(|p| p.w).unwrap_or(natural),
             pin: block.pin.map(|p| (p.x, p.y)),
+            space: block.space,
         }
     }
 }
@@ -85,20 +87,65 @@ fn span_width(span: u32) -> f32 {
     column * span as f32 + GAP * (span - 1) as f32
 }
 
-/// Pinned cells stay where they are. The others flow from left to right and wrap,
-/// each row as high as its tallest cell.
-pub fn flow(cells: &[Cell], heights: &[f32]) -> Vec<Rect> {
+/// Find the first free row, examining only the bottom edges of obstacles.
+/// Within a row prefer the natural width and the original column when possible.
+fn vacancy(space: Space, occupied: &[Rect], width: f32, min: f32, h: f32) -> Rect {
+    let mut y = space.top;
+    loop {
+        let mut x = space.left;
+        let mut next = f32::INFINITY;
+        let mut best = Rect { y, h, ..Default::default() };
+        let mut consider = |left: f32, right: f32| {
+            let w = width.min(right - left);
+            if w < min - 0.01 {
+                return;
+            }
+            let start = 0_f32.clamp(left, (right - w).max(left));
+            if w > best.w || (w == best.w && start.abs() < best.x.abs()) {
+                best.x = start;
+                best.w = w;
+            }
+        };
+        for r in occupied {
+            if r.right() + GAP <= x
+                || r.x - GAP >= space.right
+                || r.bottom() + GAP <= y
+                || r.y - GAP >= y + h
+            {
+                continue;
+            }
+            consider(x, r.x - GAP);
+            x = r.right() + GAP;
+            next = next.min(r.bottom() + GAP);
+        }
+        consider(x, space.right);
+        if best.w > 0. {
+            return best;
+        }
+        if !next.is_finite() {
+            return Rect { x: space.left, y, w: width, h };
+        }
+        y = next;
+    }
+}
+
+/// Keep saved legacy rows and manual pins as obstacles. Each newer cell uses
+/// its own viewport snapshot, never the current camera during a pan or zoom.
+pub fn arrange(cells: &[Cell], mut measure: impl FnMut(usize, f32) -> f32) -> Vec<Rect> {
+    let mut rects = vec![Rect::default(); cells.len()];
+    let mut occupied = Vec::new();
     let mut column = 0;
     let mut top = 0.;
     let mut row: f32 = 0.;
-    cells
-        .iter()
-        .zip(heights)
-        .map(|(cell, &h)| {
-            let w = cell.width;
-            if let Some((x, y)) = cell.pin {
-                return Rect { x, y, w, h };
-            }
+    for (i, cell) in cells.iter().enumerate() {
+        if cell.space.is_some() && cell.pin.is_none() {
+            continue;
+        }
+        let w = cell.width;
+        let h = measure(i, w);
+        let rect = if let Some((x, y)) = cell.pin {
+            Rect { x, y, w, h }
+        } else {
             if column + cell.span > COLUMNS {
                 top += row + GAP;
                 column = 0;
@@ -112,14 +159,47 @@ pub fn flow(cells: &[Cell], heights: &[f32]) -> Vec<Rect> {
             column += cell.span;
             row = row.max(h);
             Rect { x, y: top, w, h }
-        })
-        .collect()
+        };
+        rects[i] = rect;
+        occupied.push(rect);
+    }
+    occupied.sort_by(|a, b| a.x.total_cmp(&b.x));
+    for (i, cell) in cells.iter().enumerate() {
+        let (Some(space), None) = (cell.space, cell.pin) else {
+            continue;
+        };
+        // Zooming around the centre also reveals space above the first row.
+        // Align with that row first, then try the upper gap before scrolling.
+        let aligned = if space.top < 0. && space.bottom > 0. {
+            Space { top: 0., ..space }
+        } else {
+            space
+        };
+        // Inspect a shallow strip before measuring. A wide chart may use a
+        // smaller side gap, but never shrink into an unreadable sliver.
+        let width = cell.width.min((space.right - space.left).max(180.));
+        let min = width.min(360.);
+        let hint = vacancy(aligned, &occupied, width, min, 96.);
+        let w = if hint.y < space.bottom { hint.w } else { width };
+        let h = measure(i, w);
+        let mut rect = vacancy(aligned, &occupied, w, w, h);
+        if rect.bottom() > space.bottom && aligned.top != space.top {
+            rect = vacancy(space, &occupied, w, w, h);
+        }
+        rects[i] = rect;
+        occupied.insert(occupied.partition_point(|r| r.x < rect.x), rect);
+    }
+    rects
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use agentix_core::model::Pin;
+
+    fn flow(cells: &[Cell], heights: &[f32]) -> Vec<Rect> {
+        arrange(cells, |i, _| heights[i])
+    }
 
     fn cell(kind: Kind, width: Width, pin: Option<Pin>) -> Cell {
         Cell::of(&Block {
@@ -128,6 +208,62 @@ mod tests {
             pin,
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn zoom_and_pan_open_a_new_lane_without_moving_old_blocks() {
+        let mut camera = crate::camera::Camera::new((1280., 800.));
+        let mut first = cell(Kind::Chart, Width::Full, None);
+        first.space = Some(camera.placement_space(130.));
+        let old = flow(&[first], &[800.])[0];
+        camera.zoom_at((0., 0.), 0.5);
+        camera.pan(-100., 0.);
+        let mut new = first;
+        new.space = Some(camera.placement_space(130.));
+        let rects = flow(&[first, new, new], &[800., 200., 300.]);
+        assert_eq!(rects[0], old);
+        assert_eq!(rects[1].x, old.right() + GAP);
+        assert!(rects[1].y < old.bottom());
+        assert_eq!(rects[2].y, rects[1].bottom() + GAP);
+        assert!(rects[2].bottom() <= new.space.unwrap().bottom);
+    }
+
+    #[test]
+    fn centre_zoom_prefers_the_side_but_can_use_space_above() {
+        let old = cell(Kind::Chart, Width::Full, None);
+        let mut new = old;
+        new.space = Some(Space { left: -200., top: -350., right: 1900., bottom: 600. });
+        let rects = flow(&[old, new], &[600., 250.]);
+        assert_eq!((rects[1].x, rects[1].y), (COLUMN + GAP, 0.));
+        new.space.as_mut().unwrap().right = COLUMN;
+        let rects = flow(&[old, new], &[600., 250.]);
+        assert_eq!(rects[1].y, -350.);
+    }
+
+    #[test]
+    fn side_gap_limits_width_before_measurement_and_skips_pins() {
+        let mut chart = cell(Kind::Chart, Width::Full, None);
+        chart.space = Some(Space { left: 0., top: 100., right: 1800., bottom: 900. });
+        let pin = cell(Kind::Chart, Width::Full, Some(Pin {x: 0., y: 80., w: None}));
+        let rects = arrange(&[chart, pin], |i, width| {
+            if i == 0 { assert_eq!(width, 568.); }
+            500.
+        });
+        assert_eq!(rects[0].x, 1232.);
+        assert_eq!(rects[0].y, 100.);
+        assert_eq!(rects[0].right(), 1800.);
+        assert!(!rects[0].intersects(&rects[1]));
+    }
+
+    #[test]
+    fn fills_a_gap_on_the_left_and_wraps_if_both_sides_are_full() {
+        let old = cell(Kind::Chart, Width::Full, None);
+        let mut new = old;
+        new.space = Some(Space { left: -650., top: 0., right: 1200., bottom: 500. });
+        let rects = flow(&[old, new, new], &[400., 400., 100.]);
+        assert_eq!(rects[1].x, -650.);
+        assert_eq!(rects[1].right(), -GAP);
+        assert_eq!(rects[2].y, 400. + GAP);
     }
 
     #[test]

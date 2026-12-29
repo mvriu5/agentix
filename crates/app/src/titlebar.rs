@@ -32,7 +32,7 @@ pub fn titlebar(
         .bg(theme::surface())
         .child(
             ui::button("title")
-                .ml(px(8.))
+                .ml(px(if cfg!(target_os = "macos") { 80. } else { 8. }))
                 .h(px(28.))
                 .max_w(px(360.))
                 .px(px(8.))
@@ -59,6 +59,8 @@ pub fn titlebar(
                 ("maximize", WindowControlArea::Max, maximize),
                 ("close", WindowControlArea::Close, "\u{e8bb}"),
             ]
+            .into_iter()
+            .filter(|_| !cfg!(target_os = "macos"))
             .map(|(id, area, glyph)| {
                 div()
                     .id(id)

@@ -56,6 +56,24 @@ fn block(id: &str, body: &str) -> Event {
 }
 
 #[gpui::test]
+fn only_new_blocks_capture_the_viewport(cx: &mut TestAppContext) {
+    let t = setup(cx);
+    let agent = t.reply("Los", cx);
+    t.say(&agent, block("a", "eins"), cx);
+    let space = Space { left: 400., top: 0., right: 2400., bottom: 900. };
+    t.board.read_with(cx, |board, _| board.viewport.set(Some(space)));
+    t.say(&agent, block("a", "edit"), cx);
+    t.say(&agent, block("b", "neu"), cx);
+    t.say(&agent, Event::Done, cx);
+    t.board.update(cx, Board::undo);
+    t.board.update(cx, Board::redo);
+    t.board.read_with(cx, |board, _| {
+        assert_eq!(board.block("a").unwrap().space, None);
+        assert_eq!(board.block("b").unwrap().space, Some(space));
+    });
+}
+
+#[gpui::test]
 fn a_reply_becomes_one_undo_step(cx: &mut TestAppContext) {
     let t = setup(cx);
     let agent = t.reply("Los", cx);

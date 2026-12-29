@@ -31,6 +31,8 @@ impl Provider {
                 .filter(|path| path.is_absolute()),
         );
         // Usable right after an installation, before a new PATH reaches this process.
+        #[cfg(target_os = "macos")]
+        folders.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
         #[cfg(windows)]
         folders.extend(dirs::data_local_dir().map(|dir| dir.join("Microsoft/WinGet/Links")));
         #[cfg(windows)]
@@ -51,6 +53,12 @@ impl Provider {
     /// A command that uses the subscription instead of API keys from the environment.
     pub(super) fn command(self) -> Option<Command> {
         let mut command = Command::new(self.executable()?);
+        // Finder launches without the shell's PATH. npm wrappers also need node.
+        #[cfg(target_os = "macos")]
+        if let Some(mut path) = env::var_os("PATH") {
+            path.push(":/opt/homebrew/bin:/usr/local/bin");
+            command.env("PATH", path);
+        }
         for (key, _) in env::vars_os() {
             let name = key.to_string_lossy().to_ascii_uppercase();
             // CLAUDE_CODE_… is also set when Agentix is started from within Claude Code.

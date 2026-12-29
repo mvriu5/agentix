@@ -33,6 +33,17 @@ actions!(
 pub fn bind_keys(cx: &mut App) {
     let shell = Some("Shell");
     let canvas = Some("Shell && !Input");
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
+        KeyBinding::new("cmd-n", NewCanvas, shell),
+        KeyBinding::new("cmd-=", ZoomIn, shell),
+        KeyBinding::new("cmd-+", ZoomIn, shell),
+        KeyBinding::new("cmd--", ZoomOut, shell),
+        KeyBinding::new("cmd-0", ZoomReset, shell),
+        KeyBinding::new("cmd-z", input::Undo, shell),
+        KeyBinding::new("cmd-shift-z", input::Redo, shell),
+        KeyBinding::new("cmd-v", input::Paste, canvas),
+    ]);
     cx.bind_keys([
         KeyBinding::new("escape", Cancel, shell),
         KeyBinding::new("ctrl-n", NewCanvas, shell),

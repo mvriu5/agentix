@@ -6,6 +6,20 @@ A native Windows app where coding agents answer on a **canvas instead of in a ch
 
 [Quick start](#quick-start) · [What agents can draw](#what-agents-can-draw) · [Working on the canvas](#working-on-the-canvas) · [Access and privacy](#access-and-privacy) · [How it works](#how-it-works)
 
+Open [docs/index.html](docs/index.html) locally to try the English landing page. Its examples run in the browser without a build or an agent account. The [download page](docs/download.html) links to the Windows executable archive and experimental macOS source archive.
+
+### Experimental macOS build
+
+On a Mac with Xcode and stable Rust, run `bash macos.sh` in the project root. This builds `target/Agentix.app` for the host architecture and creates `target/Agentix-macOS.zip`. The app uses an ad hoc signature and is not notarized. The manual macOS workflow creates a test artifact without publishing it.
+
+Rebuild the website archives from the project root in PowerShell after changes to the app.
+
+```powershell
+cargo build --locked --release
+Compress-Archive -LiteralPath target/release/agentix.exe -DestinationPath docs/Agentix-Windows.zip -Force
+tar -a -cf docs/Agentix-macOS-source.zip Cargo.toml Cargo.lock crates macos.sh
+```
+
 ![A canvas made by Codex: a flight path with sliders for launch speed and angle, a sketch of the forces and a short explanation](docs/images/interactive.png)
 
 *Both images show real replies, one from Claude and one from Codex. The interface is in German. Agents answer in the language you write in.*
@@ -41,6 +55,8 @@ Choose the agent, its model and a working folder with the button at the bottom l
 Try "Show the world population since 1950 as an area chart" and then "Turn it into green bars". The second message changes the existing chart.
 
 ## Working on the canvas
+
+Zoom out or pan to expose an empty area before asking for another block. Agentix looks for space in the visible canvas, including gaps beside earlier answers, and wraps below when needed. Each new block remembers its placement area across saves. Moving the camera alone leaves earlier blocks in place.
 
 Click a block to select it, and your next message is about that block. Drag blocks by their title or grip, and resize them at the right edge. Canvases are saved automatically. The title at the top left switches between them.
 
