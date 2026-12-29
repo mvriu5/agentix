@@ -14,6 +14,7 @@
         <script defer src="page.js"></script>
         <script defer src="assets/coast.js"></script>
         <script defer src="workbench.js"></script>
+        <script defer src="download.js"></script>
         <script defer src="navigation.js"></script>
     </head>
     <body id="top">
@@ -49,9 +50,10 @@
                 <a href="#demo">Demo</a><a href="#workbench">Tools</a><a href="#agents">Agents</a
                 ><a href="#features">Features</a><a href="#faq">FAQ</a>
             </nav>
-            <a class="repo" href="download.html"
+            <a class="repo" href="#download"
                 >Download <svg><use href="#arrow" /></svg
             ></a>
+            <a class="repo" href="https://github.com/mvriu5/agentix" hidden>GitHub ↗</a>
         </header>
         <main>
             <section class="hero">
@@ -67,7 +69,7 @@
                     <g id="strands"></g>
                 </svg>
                 <div class="intro">
-                    <a class="badge" href="download.html"
+                    <a class="badge" href="#download"
                         ><i></i>Windows ZIP &amp; macOS source <span>›</span></a
                     >
                     <h1>One chat.<br />A <em>live canvas.</em></h1>
@@ -76,7 +78,7 @@
                         update on one canvas.
                     </p>
                     <div class="actions">
-                        <a class="btn primary" href="download.html"
+                        <a class="btn primary" href="#download"
                             >Download Agentix <svg><use href="#arrow" /></svg
                         ></a>
                     </div>
@@ -408,15 +410,68 @@
                 <img src="assets/agentix.png" alt="" width="90" />
                 <h2>What will you <em>create?</em></h2>
                 <p>Start with your existing Claude Code or Codex account.</p>
-                <a class="btn primary" href="download.html"
+                <a class="btn primary" href="#download"
                     >Download Agentix <svg><use href="#arrow" /></svg
                 ></a>
+            </section>
+        </main>
+        <main id="download" hidden>
+            <section class="packages">
+                <img src="assets/agentix.png" width="84" alt="" />
+                <h1>Download <em>Agentix.</em></h1>
+                <p>
+                    Choose your platform, then sign in with the Claude Code or Codex CLI. Open your profile in
+                    the sidebar to check usage and connect data sources.
+                </p>
+                <div class="choices">
+                    <article>
+                        <svg viewBox="0 0 20 20">
+                            <path d="M1 1h8.3v8.3H1zm9.7 0H19v8.3h-8.3zM1 10.7h8.3V19H1zm9.7 0H19V19h-8.3z" />
+                        </svg>
+                        <h2>Windows</h2>
+                        <p>Windows 11 · x64 · ZIP</p>
+                        <a class="btn primary" href="Agentix-Windows.zip" download
+                            >Download for Windows <svg><use href="#arrow" /></svg
+                        ></a>
+                        <p>
+                            Extract the archive and open <b>agentix.exe</b>. Keep the <b>tinyasr</b> folder
+                            beside it for offline German dictation. You can also unpack it in PowerShell from
+                            your Downloads folder.
+                        </p>
+                        <div class="terminal">
+                            <pre>Expand-Archive .\Agentix-Windows.zip</pre>
+                            <button>Copy</button>
+                        </div>
+                    </article>
+                    <article>
+                        <svg viewBox="0 0 24 24">
+                            <path
+                                d="M16.9 1c.2 2.4-1.9 5-4.5 5 .1-2.6 2.1-4.6 4.5-5ZM20 8c-4.1 2.3-3.1 8 1 9.2-1.2 3.2-3.1 6-5.3 5.7-1.4-.2-2.7-1.8-5.6-.4C6.5 24.7 2 17.6 2 13c0-5.1 3.9-8.3 8-6.5 3.5 1.5 5.5-2.9 10 1.5Z"
+                            />
+                        </svg>
+                        <h2>macOS</h2>
+                        <p>Experimental · Source build · ZIP</p>
+                        <a class="btn primary" href="Agentix-macOS-source.zip" download
+                            >Download macOS source <svg><use href="#arrow" /></svg
+                        ></a>
+                        <p>
+                            Requires Xcode and stable Rust. Extract the ZIP, open Terminal in the extracted
+                            folder and run this command to build <b>target/Agentix.app</b>.
+                        </p>
+                        <div class="terminal">
+                            <pre>bash macos.sh</pre>
+                            <button>Copy</button>
+                        </div>
+                    </article>
+                </div>
+                <p>The desktop interface is in German. Write in English for English replies.</p>
+                <a class="repo" href="#top">← Back to Agentix</a>
             </section>
         </main>
         <footer>
             <div class="footlinks">
                 <a href="#top" class="brand"><img src="assets/agentix.png" alt="" />Agentix</a>
-                <a href="download.html">Download</a><a href="#workbench">Tools</a><a href="#agents">Agents</a
+                <a href="#download">Download</a><a href="#workbench">Tools</a><a href="#agents">Agents</a
                 ><a href="#features">Features</a><a href="#faq">FAQ</a
                 ><a href="https://github.com/mvriu5/agentix">GitHub ↗</a>
                 <button id="motion">Pause motion</button>
