@@ -7,8 +7,11 @@ use gpui::{Animation, AnimationExt, Hsla, div, prelude::*, px, relative};
 use std::{f32::consts::TAU, time::Duration};
 
 pub(crate) fn tint(agent: &WorkingAgent) -> Hsla {
-    if agent.lane > 0 {
-        return theme::good();
+    match agent.lane {
+        1 => return theme::good(),
+        2 => return gpui::rgb(if theme::is_dark() { 0xc4a7ff } else { 0x7c3aed }).into(),
+        3 => return gpui::rgb(if theme::is_dark() { 0x5edce5 } else { 0x007580 }).into(),
+        _ => {}
     }
     match agent.provider {
         Provider::Claude => theme::provider_claude(),
@@ -60,9 +63,9 @@ pub(super) fn render(board: &Board) -> Option<impl IntoElement + use<>> {
     let agents = board.working();
     let agent = agents.first()?;
     let label = if agents.len() > 1 {
-        "Zwei Agenten arbeiten"
+        format!("{} Agenten arbeiten", agents.len())
     } else {
-        caption(agent)
+        caption(agent).to_owned()
     };
     let color = tint(agent);
     // Reserve a stable width so label changes never rewrap a draft or move its caret.
@@ -89,14 +92,15 @@ pub(super) fn render(board: &Board) -> Option<impl IntoElement + use<>> {
                         .rounded_full()
                         .bg(color.opacity(0.66 + wave * 0.32))
                 });
-                line.child(div().min_w_0().truncate().child(label)).child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .ml(px(8.))
-                        .gap(px(3.))
-                        .children(dots),
-                )
+                line.child(div().min_w_0().truncate().child(label.clone()))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .ml(px(8.))
+                            .gap(px(3.))
+                            .children(dots),
+                    )
             }),
     )
 }

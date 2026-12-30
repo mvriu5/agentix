@@ -40,6 +40,18 @@ impl Shell {
                     .overflow_y_scroll()
                     .children(agents)
                     .child(ui::separator())
+                    .child(
+                        row("parallel-start")
+                            .flex_none()
+                            .child(check(!self.prefs.read(cx).settings.solo_start))
+                            .child("Agentenzahl automatisch wählen")
+                            .on_click(cx.listener(|shell, _, _, cx| {
+                                shell.prefs.update(cx, |prefs, cx| {
+                                    prefs.change(cx, |s| s.solo_start = !s.solo_start);
+                                });
+                            })),
+                    )
+                    .child(ui::separator())
                     .child(ui::heading("Modell"))
                     .children(models)
                     .child(ui::separator())

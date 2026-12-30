@@ -98,7 +98,7 @@ Click a block to select it, and your next message is about that block. Drag bloc
 | Ctrl + N | New canvas |
 | Esc | Clear the selection |
 
-You can send follow-ups while an agent works. Agentix forwards them to the active Codex turn or Claude stream. If the turn has closed, the provider has changed or a message was not acknowledged, Agentix queues it for the next turn. Demo mode also uses the queue. The composer shows short activity labels while new blocks reserve their space with animated placeholders.
+You can send follow-ups while agents work. Agentix immediately forwards text to the active Codex or Claude streams. When a larger team, new attachments, a provider change or a closed stream requires a fresh turn, Agentix stops the old streams, keeps the current canvas and starts the next turn immediately. A provider switch starts with the new request and canvas only. Demo playback and recovery after delivery failures can still use the queue.
 
 Open the agent menu to select a model and adjust reasoning effort. Agentix remembers this choice for each model and provider. Auto uses the provider default. Changes apply to the next run.
 
@@ -153,6 +153,10 @@ Click the sidebar icon or press Ctrl+B (Cmd+B on Mac) to show saved canvases. Th
 
 Use Ctrl+V or Cmd+V to attach up to four clipboard images. Thumbnails can be removed before sending. Attachments are sent with the next prompt to the selected provider. Type / for tool suggestions or @ to reference a canvas block. Follow-up suggestions are editable drafts.
 
-For two independent tasks type /parallel followed by two instructions separated by |. This starts two separate sessions with the selected model, each with its own block IDs. Both receive the current canvas context and any attachments. Stopping cancels both. One undo reverts the combined turn. Parallel turns create new blocks only.
+By default Agentix estimates the work for new requests and follow-ups locally. It uses one to four sessions of the selected model based on selected blocks, list items, sentences and common output types in German and English. The estimate can be imperfect. A small follow-up can update an existing team without interrupting its work. Numbered cursors show active sessions. Each session receives the canvas context, request and attachments, which can increase quota usage. Turn off **Agentenzahl automatisch wählen** in the agent menu to start solo.
+
+Automatic teams can edit existing blocks. When the selection is large enough, Agentix assigns each selected block to one agent up front. Otherwise the first agent to edit a block owns it for that turn. Stop and undo apply to the team together.
+
+For an explicit split, type `/parallel Task A | Task B` on any canvas. Both sessions receive the canvas context and attachments. Parallel turns create new blocks with separate IDs. Stopping cancels both sessions and one undo reverts their combined work.
 
 The globe uses public-domain Natural Earth land geometry distributed by world-atlas 2.0.2. The offline land.json contains the land-110m MultiPolygon coordinates rounded to three decimal places via topojson-client 3.1.0.

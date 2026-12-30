@@ -222,8 +222,11 @@ fn live_followups_keep_the_turn_and_only_recover_unconfirmed_messages(cx: &mut T
 fn a_lost_agent_is_an_error_that_can_be_retried(cx: &mut TestAppContext) {
     let t = setup(cx);
     let agent = t.reply("Los", cx);
-    t.board
-        .update(cx, |board, cx| board.send("Danach".into(), cx));
+    let (sender, _incoming) = async_channel::unbounded();
+    t.board.update(cx, |board, cx| {
+        board.reply.as_mut().unwrap().source.test_input = Some(sender);
+        board.send("Danach".into(), cx);
+    });
     drop(agent);
     cx.run_until_parked();
     t.board.read_with(cx, |board, _| {
@@ -294,13 +297,114 @@ fn the_view_follows_new_blocks_but_stays_at_the_first_edit(cx: &mut TestAppConte
     assert_eq!(touched(cx), "c");
 }
 
+#[test]
+fn automatic_tasks_respect_the_toggle_and_explicit_commands() {
+    assert!(parallel::tasks("Ändere die Farbe", &[], true).is_none());
+    for (prompt, expected) in [
+        ("Ergänze Tabelle und Diagramm", 2),
+        ("- Recherche\n- Entwurf\n- Kosten", 3),
+        ("Plan, Kosten, Risiken, Zeitachse und Tabelle", 4),
+    ] {
+        assert_eq!(
+            parallel::tasks(prompt, &[], true).unwrap().0.len(),
+            expected
+        );
+    }
+    let (roles, automatic) = parallel::tasks("Plan und Zeitachse", &[], true).unwrap();
+    assert!(automatic);
+    assert_ne!(roles[0], roles[1]);
+    assert!(
+        roles
+            .iter()
+            .all(|role| role.ends_with("Plan und Zeitachse"))
+    );
+    assert!(parallel::tasks("Plan", &[], false).is_none());
+    assert!(parallel::tasks("/parallel Plan", &[], true).is_none());
+    assert_eq!(
+        parallel::tasks("/parallel A | B", &[], false),
+        Some((vec!["A".into(), "B".into()], false))
+    );
+}
+
+#[gpui::test]
+fn live_team_receives_followups_immediately_and_respects_block_ownership(cx: &mut TestAppContext) {
+    let t = setup(cx);
+    let seed = t.reply("Start", cx);
+    for id in ["a", "b", "c", "d"] {
+        t.say(&seed, block(id, id), cx);
+    }
+    t.say(&seed, Event::Done, cx);
+    let primary = t.reply("Kürze alle vier", cx);
+    let mut agents = vec![primary];
+    let mut inputs = vec![];
+    t.board.update(cx, |board, cx| {
+        let reply = board.reply.as_mut().unwrap();
+        reply.message.selected = reply.before.clone();
+        let (sender, receiver) = async_channel::unbounded();
+        reply.source.test_input = Some(sender);
+        inputs.push(receiver);
+        let mut helpers = vec![];
+        for _ in 1..4 {
+            let (events, rx) = async_channel::unbounded();
+            let mut source = Source::test(rx);
+            let (sender, receiver) = async_channel::unbounded();
+            source.test_input = Some(sender);
+            inputs.push(receiver);
+            agents.push(events);
+            helpers.push(source);
+        }
+        board.attach_team(helpers, "team_".into(), true, cx);
+        board.send("Alles auf Englisch".into(), cx);
+        assert!(board.queue.is_empty());
+        assert_eq!(board.working().len(), 4);
+    });
+    for (i, input) in inputs.iter().enumerate() {
+        assert!(input.try_recv().unwrap().ends_with("Alles auf Englisch"));
+        t.say(&agents[i], Event::Steered, cx);
+    }
+    t.say(&agents[0], block("b", "wrong"), cx);
+    assert_eq!(t.bodies(cx), ["a", "b", "c", "d"]);
+    for (i, id) in ["a", "b", "c", "d"].iter().enumerate() {
+        t.say(&agents[i], block(id, &id.to_uppercase()), cx);
+        t.say(&agents[i], Event::Done, cx);
+    }
+    assert_eq!(t.bodies(cx), ["A", "B", "C", "D"]);
+    t.board.update(cx, |b, cx| b.undo(cx));
+    assert_eq!(t.bodies(cx), ["a", "b", "c", "d"]);
+}
+
+#[gpui::test]
+fn automatic_pair_keeps_primary_session_and_allows_silent_helper(cx: &mut TestAppContext) {
+    let t = setup(cx);
+    let first = t.reply("Ein Diagramm", cx);
+    let (second, events) = async_channel::unbounded();
+    t.board.update(cx, |b, cx| {
+        b.attach_team(vec![Source::test(events)], "pair_".into(), true, cx);
+        assert_eq!(b.working().len(), 2);
+        assert!(b.working().iter().all(|a| a.focus.is_none()));
+    });
+    t.say(&first, Event::Session("primary".into()), cx);
+    t.say(&second, Event::Session("helper".into()), cx);
+    t.say(&first, Event::Text("<canvas title=\"Plan\"/>\n".into()), cx);
+    t.say(&second, Event::Text("<skip/>".into()), cx);
+    t.say(&second, Event::Done, cx);
+    t.say(&first, block("x", "Plan"), cx);
+    t.say(&first, Event::Done, cx);
+    t.board.read_with(cx, |b, _| {
+        assert_eq!(b.sessions[&Provider::Claude].id, "primary");
+        assert_eq!(b.canvas.title.as_deref(), Some("Plan"));
+        assert!(!b.busy());
+    });
+    assert_eq!(t.bodies(cx), ["Plan"]);
+}
+
 #[gpui::test]
 fn two_streams_are_isolated_and_settle_together(cx: &mut TestAppContext) {
     let t = setup(cx);
     let first = t.reply("pair", cx);
     let (second, events) = async_channel::unbounded();
     t.board.update(cx, |b, cx| {
-        b.attach_lane(Source::test(events), "pair_".into(), cx)
+        b.attach_team(vec![Source::test(events)], "pair_".into(), false, cx)
     });
     t.say(&first, block("x", "First"), cx);
     t.say(&second, block("x", "Second"), cx);

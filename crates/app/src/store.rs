@@ -66,6 +66,7 @@ pub struct Settings {
     pub profiles: crate::profiles::Book,
     pub name_confirmed: bool,
     pub dark_mode: bool,
+    pub solo_start: bool,
     pub canvas_order: Vec<String>,
     pub provider: Provider,
     /// Providers without an entry use the CLI's own default.

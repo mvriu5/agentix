@@ -20,8 +20,8 @@ pub(super) fn prepare(
     cx: &mut App,
 ) -> Vec<AnyElement> {
     let mut pointers = Vec::new();
-    let mut occupied: Option<Bounds<Pixels>> = None;
-    for lane in 0..2 {
+    let mut occupied: Vec<Bounds<Pixels>> = Vec::new();
+    for lane in 0..crate::board::MAX_AGENTS {
         let v = view.read(cx);
         let active = agents.iter().find(|a| a.lane == lane);
         let target = active.and_then(|agent| {
@@ -50,15 +50,38 @@ pub(super) fn prepare(
                 .min(bounds.right() - width - px(6.))
                 .max(bounds.left() + px(6.));
             let mut slot = Bounds::new(point(x, y), size(width, px(HEIGHT)));
-            if let Some(other) = occupied
-                && other.intersects(&slot)
-            {
+            for other in &occupied {
+                if !other.intersects(&slot) {
+                    continue;
+                }
                 slot.origin.x = other.right() + px(4.);
                 if slot.right() > bounds.right() || slot.left() >= block.right() {
                     return None;
                 }
             }
-            Some((agent, slot, under))
+            (!occupied.iter().any(|r| r.intersects(&slot))).then_some((agent, slot, under))
+        });
+        // Keep all streams visible while waiting for the first block or
+        // when there is no room at its edge. Stack on narrow canvases.
+        let target = target.or_else(|| {
+            let agent = active.filter(|a| a.parallel && v.slide.is_none())?;
+            let width = px(248.).min(bounds.size.width - px(12.));
+            if width < px(120.) {
+                return None;
+            }
+            let stacked = bounds.size.width < px(520.);
+            let x = if lane % 2 == 0 || stacked {
+                bounds.left() + px(6.)
+            } else {
+                bounds.right() - width - px(6.)
+            };
+            let row = if stacked { lane } else { lane / 2 };
+            let y = bounds.top() + px(6. + row as f32 * 30.);
+            let mut slot = Bounds::new(point(x, y), size(width, px(HEIGHT)));
+            while let Some(other) = occupied.iter().find(|r| r.intersects(&slot)) {
+                slot.origin.y = other.bottom() + px(4.);
+            }
+            (slot.bottom() <= bounds.bottom() - px(v.covered.get())).then_some((agent, slot, true))
         });
         let Some((agent, slot, under)) = target else {
             if v.cursors[lane].is_some() {
@@ -66,7 +89,7 @@ pub(super) fn prepare(
             }
             continue;
         };
-        occupied = Some(slot);
+        occupied.push(slot);
         let animate = !cx.reduce_motion();
         let mut at = slot.origin;
         if animate && let Some((old, last)) = v.cursors[lane] {

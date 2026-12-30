@@ -117,7 +117,7 @@ pub struct CanvasView {
     bounds: Bounds<Pixels>,
     frame: Option<Instant>,
     agent_start: Instant,
-    cursors: [Option<(Point<Pixels>, Instant)>; 2],
+    cursors: [Option<(Point<Pixels>, Instant)>; crate::board::MAX_AGENTS],
     _subscriptions: Vec<Subscription>,
 }
 
@@ -200,7 +200,7 @@ impl CanvasView {
             bounds: Bounds::default(),
             frame: None,
             agent_start: Instant::now(),
-            cursors: [None; 2],
+            cursors: [None; crate::board::MAX_AGENTS],
             _subscriptions: subscriptions,
         }
     }

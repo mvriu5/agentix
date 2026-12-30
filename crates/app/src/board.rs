@@ -49,7 +49,7 @@ pub struct Slot {
 }
 
 struct Reply {
-    pair: Option<parallel::Pair>,
+    team: Option<parallel::Team>,
     focus: Option<String>,
     /// Ids of the blocks that existed when it began.
     before: Vec<String>,
@@ -64,7 +64,7 @@ struct Reply {
 
 mod interactions;
 mod parallel;
-pub(crate) use parallel::WorkingAgent;
+pub(crate) use parallel::{MAX_AGENTS, WorkingAgent};
 pub enum BoardEvent {
     OpenTool(String),
     FocusTool(String),
@@ -364,28 +364,57 @@ impl Board {
             text,
             selected: std::mem::take(&mut self.selected),
         };
-        if let Some(reply) = &mut self.reply {
-            let prompt = format!(
-                "Follow-up to this turn. Continue the current work and incorporate this request. Selected block IDs: {}\n\n{}",
-                serde_json::json!(&message.selected),
-                message.text
-            );
-            if reply.pair.is_none()
-                && !message.text.starts_with("/parallel ")
-                && message.images.is_empty()
-                && self.prefs.read(cx).settings.provider == reply.provider
-                && self.queue.is_empty()
-                && reply.source.steer(prompt)
-            {
-                reply.pending.push_back(message);
-                self.activity = Some("Übermittelt Nachricht".into());
-            } else {
-                self.queue.push_back(message);
-            }
-            cx.notify();
-        } else {
+        let Some(reply) = &mut self.reply else {
             self.start(message, cx);
+            return;
+        };
+        let settings = &self.prefs.read(cx).settings;
+        let needed = if settings.solo_start || message.text.trim_start().starts_with('/') {
+            1
+        } else {
+            parallel::workload(&message.text, message.selected.len())
+        };
+        let prompt = format!(
+            "Follow-up to this turn. Continue the current work and incorporate this request. Selected block IDs: {}\n\n{}",
+            serde_json::json!(&message.selected),
+            message.text
+        );
+        let same_provider = settings.provider == reply.provider;
+        if same_provider
+            && message.images.is_empty()
+            && !message.text.starts_with("/parallel ")
+            && match &mut reply.team {
+                Some(team) => {
+                    team.can_steer(needed, &message.selected)
+                        && team.steer(&reply.source, &prompt, needed)
+                }
+                None => needed == 1 && reply.source.steer(prompt),
+            }
+        {
+            reply.pending.push_back(message);
+            self.activity = Some("Übermittelt Nachricht".into());
+            cx.notify();
+            return;
         }
+        if std::env::var_os("AGENTIX_DEMO").is_some() {
+            self.queue.push_back(message);
+            cx.notify();
+            return;
+        }
+        // A live stream cannot take attachments, switch providers or grow a team.
+        // Preserve the work so far and immediately hand off unfinished instructions.
+        let mut next = message;
+        if same_provider && !next.text.starts_with("/parallel ") {
+            let previous = std::iter::once(&reply.message)
+                .chain(&reply.pending)
+                .map(|m| m.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            next.text.push_str(&format!("\n\nContinue unfinished work from these earlier instructions, respecting the new request above. Do not duplicate completed blocks:\n{previous}"));
+            next.images.extend(reply.message.images.iter().cloned());
+        }
+        self.end_reply(cx);
+        self.start(next, cx);
     }
 
     pub fn retry(&mut self, cx: &mut Context<Self>) {
@@ -420,27 +449,30 @@ impl Board {
             session: session.filter(|s| s.fits(&cwd)).map(|s| s.id.clone()),
             cwd: cwd.clone(),
         };
-        if let Some((a, b)) = message
-            .text
-            .strip_prefix("/parallel ")
-            .and_then(|v| v.split_once('|'))
-            .filter(|(a, b)| !a.trim().is_empty() && !b.trim().is_empty())
-        {
+        let auto = !prefs.settings.solo_start && std::env::var_os("AGENTIX_DEMO").is_none();
+        if let Some((tasks, automatic)) = parallel::tasks(&message.text, &selected, auto) {
             let mut base = request;
-            base.session = None;
             base.prompt =
                 self.canvas
                     .describe_spatial(&selected, &self.frames.borrow(), self.viewport.get());
             let prefix = format!("run{}_", store::now());
-            let make = |task: &str, lane: usize| {
+            let make = |lane: usize| {
                 let mut req = base.clone();
-                req.prompt.push_str(&format!("\nCreate only NEW blocks in your own workspace. Use only <block> tags, no layout, clear, remove or title operations. Prefix all block IDs and internal references with {prefix}{lane}_. Task: {task}"));
+                if !automatic || lane != 0 {
+                    req.session = None;
+                }
+                let rules = if automatic {
+                    "Edit assigned existing blocks using their exact IDs. Only agent 1 may set the canvas title. Use block, patch or remove for individual blocks, no global operations."
+                } else {
+                    "Create only NEW blocks. Use only <block> tags."
+                };
+                req.prompt.push_str(&format!("\nFor this turn only: {rules} Prefix NEW block IDs and references to them with {prefix}{lane}_. Task: {}", tasks[lane]));
                 Source::start(req, self.turn, cx)
             };
-            let one = make(a, 0);
-            let two = make(b, 1);
+            let one = make(0);
+            let others = (1..tasks.len()).map(make).collect();
             self.listen(one, provider, cwd, message, cx);
-            self.attach_lane(two, prefix, cx);
+            self.attach_team(others, prefix, automatic, cx);
             return;
         }
         let source = Source::start(request, self.turn, cx);
@@ -491,7 +523,7 @@ impl Board {
         self.touched = None;
         self.activity = Some("Denkt nach".into());
         self.reply = Some(Reply {
-            pair: None,
+            team: None,
             focus: None,
             parser: Parser::default(),
             provider,
@@ -509,7 +541,31 @@ impl Board {
         let Some(reply) = &mut self.reply else {
             return;
         };
-        if reply.pair.is_some() {
+        if reply.team.is_some()
+            && matches!(event, Event::Done | Event::Failed(_))
+            && !reply.pending.is_empty()
+        {
+            // The primary closed before confirming delivery. Do not wait for helpers.
+            let mut next = reply.pending.pop_front().unwrap();
+            for more in reply.pending.drain(..) {
+                next.text.push_str("\n\n");
+                next.text.push_str(&more.text);
+                next.selected.extend(more.selected);
+            }
+            self.end_reply(cx);
+            self.start(next, cx);
+            return;
+        }
+        if matches!(event, Event::Steered)
+            && let Some(sent) = reply.pending.pop_front()
+        {
+            reply.message.text.push_str("\n\n");
+            reply.message.text.push_str(&sent.text);
+            reply.message.selected.extend(sent.selected);
+        }
+        if let Some(team) = &reply.team
+            && !(team.automatic && matches!(event, Event::Session(_)))
+        {
             self.lane_event(0, event, cx);
             return;
         }
@@ -533,14 +589,7 @@ impl Board {
                 self.apply(ops, cx);
             }
             Event::Activity(text) => self.activity = Some(text),
-            Event::Steered => {
-                if let Some(sent) = reply.pending.pop_front() {
-                    reply.message.text.push_str("\n\n");
-                    reply.message.text.push_str(&sent.text);
-                    reply.message.selected.extend(sent.selected);
-                    self.activity = Some("Nachricht übermittelt".into());
-                }
-            }
+            Event::Steered => self.activity = Some("Nachricht übermittelt".into()),
             Event::Done => {
                 // The end of a turn and a new send can cross. Only outstanding
                 // messages need a new turn, in their original order.
@@ -584,7 +633,7 @@ impl Board {
         self.refresh(&touched, cx);
         touched.retain(|id| self.slots.contains_key(id));
         if let Some(reply) = &mut self.reply
-            && reply.pair.is_none()
+            && reply.team.is_none()
             && let Some(last) = touched.last()
         {
             reply.focus = Some(last.clone());
@@ -604,9 +653,9 @@ impl Board {
         let Some(mut reply) = self.reply.take() else {
             return true;
         };
-        if let Some(mut pair) = reply.pair.take() {
-            for lane in 0..2 {
-                let ops = pair.finish(lane);
+        if let Some(mut team) = reply.team.take() {
+            for lane in 0..team.count() {
+                let ops = team.finish(lane);
                 self.apply(ops, cx);
             }
         } else {
@@ -698,9 +747,9 @@ impl Board {
             // Only the first row's y is authoritative. Rounding at a new
             // zoom must not add another undo entry for unchanged rows.
             block.dashboard == Some(row)
-                && block.pin.is_some_and(|p| {
-                    p.x == pin.x && p.w == pin.w && (row.row != 0 || p.y == pin.y)
-                })
+                && block
+                    .pin
+                    .is_some_and(|p| p.x == pin.x && p.w == pin.w && (row.row != 0 || p.y == pin.y))
         }) {
             return;
         }
