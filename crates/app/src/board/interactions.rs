@@ -21,6 +21,9 @@ impl Board {
             block.id = format!("item{id}");
             block.space = self.viewport.get();
             ids.push(block.id.clone());
+            if self.busy() {
+                self.history.manual_add(block);
+            }
             self.canvas.blocks.push(std::mem::take(block));
         }
         self.refresh(&ids, cx);
@@ -155,7 +158,11 @@ impl Board {
             return;
         }
         map.insert(field.to_owned(), value.clone());
-        self.block_mut(key).unwrap().body = obj.to_string();
+        let body = obj.to_string();
+        if self.busy() {
+            self.history.manual_block(key, |b| b.body.clone_from(&body));
+        }
+        self.block_mut(key).unwrap().body = body;
         if path == "/visible" {
             self.prune();
         }
@@ -241,6 +248,22 @@ impl Board {
                 source.connections.push(to.into());
             }
         });
+        if self.busy() {
+            self.history.manual_block(from, |b| {
+                if !b.connections.iter().any(|id| id == to) {
+                    b.connections.push(to.to_owned());
+                }
+            });
+            if let Some(dst) = self
+                .canvas
+                .blocks
+                .iter()
+                .find(|b| b.id == to && b.kind == Kind::Tool)
+            {
+                self.history
+                    .manual_block(to, |b| b.body.clone_from(&dst.body));
+            }
+        }
         self.refresh(&[to.to_owned()], cx);
     }
 }
@@ -258,6 +281,12 @@ impl Board {
                 }
             }
         });
+        if self.busy()
+            && let Some(src) = self.canvas.blocks.iter().find(|b| b.id == id)
+        {
+            self.history
+                .manual_block(id, |b| b.marks.clone_from(&src.marks));
+        }
         self.selected = vec![id.to_string()];
         if self.block(id).is_some_and(|b| !b.marks.is_empty()) {
             cx.emit(BoardEvent::Draft(format!("[{id} · markierter Bereich] ")));
@@ -269,6 +298,12 @@ impl Board {
                 block.comments.push(text.chars().take(2000).collect());
             }
         });
+        if self.busy()
+            && let Some(src) = self.canvas.blocks.iter().find(|b| b.id == id)
+        {
+            self.history
+                .manual_block(id, |b| b.comments.clone_from(&src.comments));
+        }
         if let Some(slot) = self.slots.get_mut(id) {
             slot.revision += 1;
         }
@@ -277,7 +312,7 @@ impl Board {
         let mut details = String::new();
         for id in &self.selected {
             if let Some(b) = self.block(id)
-                && (!b.comments.is_empty() || !b.marks.is_empty())
+                && !b.marks.is_empty()
             {
                 let paths: Vec<_> = b
                     .marks
@@ -290,7 +325,11 @@ impl Board {
                             .collect::<Vec<_>>()
                     })
                     .collect();
-                details.push_str(&format!("\n{} annotations (x,y percent from top left): {}\n",id,json!({"paths":paths,"comments":b.comments.iter().rev().take(5).collect::<Vec<_>>()})));
+                details.push_str(&format!(
+                    "\n{} annotations (x,y percent from top left): {}\n",
+                    id,
+                    json!({"paths":paths})
+                ));
             }
         }
         details

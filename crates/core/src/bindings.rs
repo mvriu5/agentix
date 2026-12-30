@@ -7,7 +7,10 @@ use crate::{
     model::{Block, Canvas, Kind},
 };
 use serde_json::Value;
-use std::{cell::OnceCell, collections::HashMap};
+use std::{
+    cell::OnceCell,
+    collections::{HashMap, HashSet},
+};
 
 const DEPTH: usize = 32;
 const POINTS: usize = 10_000;
@@ -49,54 +52,102 @@ fn json(body: &str) -> Option<Value> {
 
 /// Return blocks in canvas order without mutating their source.
 pub fn resolve(canvas: &Canvas) -> Vec<Block> {
-    let mut result = canvas.blocks.clone();
-    if !result.iter().any(has_bindings) {
-        return result;
-    }
-    let sources: HashMap<_, _> = canvas
-        .blocks
-        .iter()
-        .filter(|b| b.kind.is_json() && b.body.len() <= MAX_SOURCE)
-        .map(|b| {
-            (
-                b.id.as_str(),
-                Source {
-                    body: &b.body,
-                    parsed: OnceCell::new(),
-                },
-            )
-        })
-        .collect();
-    // Shared budget for projections, repeated references and vector arithmetic.
-    let mut eval = Eval {
-        sources: &sources,
-        active: Vec::new(),
-        budget: BUDGET,
-    };
-    for block in result.iter_mut().filter(|b| has_bindings(b)) {
-        if eval.budget == 0 {
-            break;
-        }
-        if block.kind == Kind::Text {
-            let view = eval.markdown(&block.body);
-            if eval.budget != 0 {
-                block.body = view;
+    Dependencies::default()
+        .refresh(canvas, &[])
+        .into_iter()
+        .map(|(_, block)| block)
+        .collect()
+}
+
+/// Record actual reads (including nested and missing references) while resolving.
+/// A fresh index evaluates all blocks. Callers must report removals as changes.
+#[derive(Default)]
+pub struct Dependencies {
+    reads: HashMap<String, HashSet<String>>,
+}
+
+impl Dependencies {
+    pub fn refresh(&mut self, canvas: &Canvas, changed: &[String]) -> Vec<(usize, Block)> {
+        let ids: HashSet<_> = canvas.blocks.iter().map(|b| b.id.as_str()).collect();
+        self.reads.retain(|id, _| ids.contains(id.as_str()));
+        let changed: HashSet<_> = changed.iter().collect();
+        let mut result: Vec<_> = canvas
+            .blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| {
+                changed.contains(&b.id)
+                    || self
+                        .reads
+                        .get(&b.id)
+                        .is_none_or(|reads| reads.iter().any(|id| changed.contains(id)))
+            })
+            .map(|(i, b)| (i, b.clone()))
+            .collect();
+        if !result.iter().any(|(_, b)| has_bindings(b)) {
+            for (_, block) in &result {
+                self.reads.insert(block.id.clone(), HashSet::new());
             }
-        } else if let Some(raw) = eval.source(&block.id)
+            return result;
+        }
+        let sources: HashMap<_, _> = canvas
+            .blocks
+            .iter()
+            .filter(|b| b.kind.is_json() && b.body.len() <= MAX_SOURCE)
+            .map(|b| {
+                (
+                    b.id.as_str(),
+                    Source {
+                        body: &b.body,
+                        parsed: OnceCell::new(),
+                    },
+                )
+            })
+            .collect();
+        // Shared budget for projections, repeated references and vector arithmetic.
+        let mut eval = Eval {
+            sources: &sources,
+            active: Vec::new(),
+            budget: BUDGET,
+            reads: HashSet::new(),
+        };
+        for (_, block) in &mut result {
+            if !has_bindings(block) {
+                self.reads.insert(block.id.clone(), HashSet::new());
+                continue;
+            }
+            if eval.budget == 0 {
+                self.reads.remove(&block.id);
+                continue;
+            }
+            if block.kind == Kind::Text {
+                let view = eval.markdown(&block.body);
+                if eval.budget != 0 {
+                    block.body = view;
+                }
+            } else if let Some(raw) = eval.source(&block.id)
             && let Some(view) = eval.value(raw, 0)
             // Never display an aggregate of a partially expanded column.
             && eval.budget != 0
-        {
-            block.body = view.to_string();
+            {
+                block.body = view.to_string();
+            }
+            let reads = std::mem::take(&mut eval.reads);
+            if eval.budget != 0 {
+                self.reads.insert(block.id.clone(), reads);
+            } else {
+                self.reads.remove(&block.id);
+            }
         }
+        result
     }
-    result
 }
 
 struct Eval<'a> {
     sources: &'a HashMap<&'a str, Source<'a>>,
     active: Vec<String>,
     budget: usize,
+    reads: HashSet<String>,
 }
 
 impl<'a> Eval<'a> {
@@ -130,7 +181,11 @@ impl<'a> Eval<'a> {
         }
         self.charge(path.len() + 1)?;
         let mut parts = path.split('.');
-        let source = self.source(parts.next()?)?;
+        let id = parts.next()?;
+        if !self.reads.contains(id) {
+            self.reads.insert(id.to_owned());
+        }
+        let source = self.source(id)?;
         self.active.push(path.to_owned());
         let result = self.lookup(source, &parts.collect::<Vec<_>>(), depth);
         self.active.pop();
@@ -541,5 +596,38 @@ mod tests {
         let view = resolve(&canvas);
         assert_eq!(view[1].body, r#"\*\*A\*\*: 2 {{unknown}}"#);
         assert_eq!(view[2..], canvas.blocks[2..]);
+    }
+
+    #[test]
+    fn refresh_tracks_nested_missing_and_replaced_references() {
+        let mut canvas = Canvas {
+            title: None,
+            blocks: vec![
+                block("a", json!({"value": 7})),
+                block("b", json!({"value": {"$ref":"a.value"}})),
+                Block {
+                    id: "c".into(),
+                    body: "{{b.value}}".into(),
+                    ..Default::default()
+                },
+                block("other", json!({"value": 2})),
+            ],
+        };
+        let mut deps = Dependencies::default();
+        assert_eq!(deps.refresh(&canvas, &[]).len(), 4);
+        assert!(deps.refresh(&canvas, &[]).is_empty());
+        canvas.blocks[0].body = json!({"value": 9}).to_string();
+        let updated = deps.refresh(&canvas, &["a".into()]);
+        assert_eq!(updated.len(), 3);
+        assert_eq!(updated[2].1.body, "9");
+        let a = canvas.blocks.remove(0);
+        let updated = deps.refresh(&canvas, &["a".into()]);
+        assert_eq!(updated.len(), 2);
+        assert_eq!(updated[1].1.body, "{{b.value}}");
+        canvas.blocks.push(a);
+        assert_eq!(deps.refresh(&canvas, &["a".into()])[1].1.body, "9");
+        canvas.blocks[0].body = json!({"value": {"$ref":"other.value"}}).to_string();
+        assert_eq!(deps.refresh(&canvas, &["b".into()])[1].1.body, "2");
+        assert_eq!(deps.refresh(&canvas, &["a".into()]).len(), 1);
     }
 }

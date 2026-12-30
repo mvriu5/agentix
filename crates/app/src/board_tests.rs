@@ -300,6 +300,17 @@ fn the_view_follows_new_blocks_but_stays_at_the_first_edit(cx: &mut TestAppConte
 #[test]
 fn automatic_tasks_respect_the_toggle_and_explicit_commands() {
     assert!(parallel::tasks("Ändere die Farbe", &[], true).is_none());
+    assert!(parallel::tasks("Erstelle aus der Tabelle ein Diagramm", &[], true).is_none());
+    assert!(parallel::tasks("Verschiebe das Dashboard", &[], true).is_none());
+    assert!(
+        parallel::tasks(
+            "Kürze den Text. Behalte den Ton. Maximal 50 Wörter.",
+            &[],
+            true
+        )
+        .is_none()
+    );
+    assert!(parallel::tasks("Vergleiche beide", &["a".into(), "b".into()], true).is_none());
     for (prompt, expected) in [
         ("Ergänze Tabelle und Diagramm", 2),
         ("- Recherche\n- Entwurf\n- Kosten", 3),
@@ -361,6 +372,9 @@ fn live_team_receives_followups_immediately_and_respects_block_ownership(cx: &mu
     for (i, input) in inputs.iter().enumerate() {
         assert!(input.try_recv().unwrap().ends_with("Alles auf Englisch"));
         t.say(&agents[i], Event::Steered, cx);
+        t.board.read_with(cx, |b, _| {
+            assert_eq!(b.reply.as_ref().unwrap().pending.is_empty(), i == 3);
+        });
     }
     t.say(&agents[0], block("b", "wrong"), cx);
     assert_eq!(t.bodies(cx), ["a", "b", "c", "d"]);
@@ -420,4 +434,77 @@ fn two_streams_are_isolated_and_settle_together(cx: &mut TestAppContext) {
     assert_eq!(t.bodies(cx), ["First", "Second"]);
     t.board.update(cx, |b, cx| b.undo(cx));
     assert!(t.bodies(cx).is_empty());
+}
+
+#[gpui::test]
+fn undo_reply_keeps_manual_edits_and_notes_private(cx: &mut TestAppContext) {
+    let t = setup(cx);
+    let agent = t.reply("Start", cx);
+    t.say(&agent, block("a", "original"), cx);
+    t.say(&agent, Event::Done, cx);
+    let agent = t.reply("Update", cx);
+    t.say(&agent, block("a", "updated"), cx);
+    let pin = Pin {
+        x: 50.,
+        y: 80.,
+        w: None,
+    };
+    t.board.update(cx, |b, cx| {
+        b.begin_edit();
+        b.pin("a", pin, cx);
+        b.comment("a", "private", cx);
+        b.mark("a", vec![(1., 2.)], cx);
+        assert!(b.annotation_context().contains("paths"));
+        assert!(!b.annotation_context().contains("private"));
+        assert!(!b.canvas.describe(&b.selected).contains("private"));
+    });
+    t.say(&agent, Event::Done, cx);
+    t.board.update(cx, |b, cx| {
+        b.undo(cx);
+        let a = b.block("a").unwrap();
+        assert_eq!(a.body.trim(), "original");
+        assert_eq!(a.pin, Some(pin));
+        assert_eq!(a.comments, ["private"]);
+        assert_eq!(a.marks.len(), 1);
+        b.redo(cx);
+        assert_eq!(b.block("a").unwrap().body.trim(), "updated");
+        b.undo(cx);
+        b.undo(cx);
+        assert!(b.block("a").unwrap().marks.is_empty());
+    });
+}
+
+#[gpui::test]
+fn team_retries_only_the_unconfirmed_followup_for_the_missing_lane(cx: &mut TestAppContext) {
+    let t = setup(cx);
+    let agent = t.reply("Start", cx);
+    for id in ["a", "b"] {
+        t.say(&agent, block(id, id), cx);
+    }
+    t.say(&agent, Event::Done, cx);
+    let primary = t.reply("Plan und Kosten", cx);
+    let (helper, events) = async_channel::unbounded();
+    let (sender, _rx) = async_channel::unbounded();
+    t.board.update(cx, |b, cx| {
+        let reply = b.reply.as_mut().unwrap();
+        reply.message.selected = reply.before.clone();
+        reply.source.test_input = Some(sender.clone());
+        let mut source = Source::test(events);
+        source.test_input = Some(sender);
+        b.attach_team(vec![source], "team_".into(), true, cx);
+        b.send("First".into(), cx);
+        b.send("Second".into(), cx);
+    });
+    t.say(&helper, Event::Steered, cx);
+    t.say(&primary, Event::Steered, cx);
+    t.say(&primary, Event::Steered, cx);
+    t.say(&helper, Event::Done, cx);
+    t.board.update(cx, |b, cx| {
+        let reply = b.reply.as_mut().unwrap();
+        reply.prepare_recovery(&b.canvas);
+        assert_eq!(reply.pending.len(), 1);
+        assert!(reply.pending[0].text.ends_with("Second"));
+        assert_eq!(reply.pending[0].selected, ["b"]);
+        b.stop(cx);
+    });
 }

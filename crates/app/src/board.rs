@@ -87,6 +87,7 @@ pub struct Board {
     pub viewport: std::cell::Cell<Option<Space>>,
     pub frames: std::cell::RefCell<HashMap<String, Space>>,
     pub slots: HashMap<String, Slot>,
+    dependencies: agentix_core::bindings::Dependencies,
     hidden: HashSet<String>,
     pub highlighted: Vec<String>,
     pub selected: Vec<String>,
@@ -130,6 +131,7 @@ impl Board {
             viewport: Default::default(),
             frames: Default::default(),
             slots: HashMap::new(),
+            dependencies: Default::default(),
             hidden: Default::default(),
             highlighted: vec![],
             selected: vec![],
@@ -254,10 +256,9 @@ impl Board {
             return;
         }
         // A slider drag or a burst of keystrokes is one history entry.
-        if !self.busy()
-            && self
-                .block(id)
-                .is_some_and(|b| b.kind != agentix_core::model::Kind::Live)
+        if self
+            .block(id)
+            .is_some_and(|b| b.kind != agentix_core::model::Kind::Live)
         {
             let continuous = self.last_input.as_ref().is_some_and(|(key, time)| {
                 key == id && time.elapsed() < Duration::from_millis(650)
@@ -270,11 +271,12 @@ impl Board {
         let choice = self
             .block(id)
             .is_some_and(|b| b.kind == agentix_core::model::Kind::Variants);
-        if choice && self.busy() {
-            self.history.record(self.canvas.clone());
-        }
         let actions = self.change_actions(id, body);
         body.clone_into(&mut self.block_mut(id).unwrap().body);
+        if self.busy() {
+            self.history
+                .manual_block(id, |b| body.clone_into(&mut b.body));
+        }
         if choice {
             self.highlighted.clear();
             self.prune();
@@ -291,35 +293,17 @@ impl Board {
     /// Keep expressions in the document. Only the block renderer receives
     /// the materialized values. An edit never starts another agent request.
     fn refresh(&mut self, touched: &[String], cx: &mut Context<Self>) {
-        use agentix_core::bindings::{has_bindings, resolve};
-        if self.canvas.blocks.iter().any(has_bindings) {
-            for (i, block) in resolve(&self.canvas).iter().enumerate() {
-                let source = &self.canvas.blocks[i];
-                if has_bindings(source)
-                    || touched.contains(&source.id)
-                    || !self.slots.contains_key(&source.id)
-                {
-                    let raw = source.body.clone();
-                    self.sync(block, &raw, cx);
-                }
-            }
-        } else {
-            let missing: Vec<_> = self
-                .canvas
+        let mut changed = touched.to_vec();
+        changed.extend(
+            self.canvas
                 .blocks
                 .iter()
-                .filter(|b| {
-                    !self.hidden.contains(&b.id)
-                        && !self.slots.contains_key(&b.id)
-                        && !touched.contains(&b.id)
-                })
-                .map(|b| b.id.clone())
-                .collect();
-            for id in touched.iter().chain(&missing) {
-                if let Some(block) = self.block(id).cloned() {
-                    self.sync(&block, &block.body, cx);
-                }
-            }
+                .filter(|b| !self.hidden.contains(&b.id) && !self.slots.contains_key(&b.id))
+                .map(|b| b.id.clone()),
+        );
+        for (index, block) in self.dependencies.refresh(&self.canvas, &changed) {
+            let raw = self.canvas.blocks[index].body.clone();
+            self.sync(&block, &raw, cx);
         }
     }
 
@@ -440,21 +424,17 @@ impl Board {
             model: prefs.model().cloned(),
             effort: prefs.effort().map(str::to_owned),
             system: agentix_core::GUIDE.to_owned(),
-            prompt: format!(
-                "{}\n\n{}",
-                self.canvas
-                    .describe_spatial(&selected, &self.frames.borrow(), self.viewport.get(),),
-                message.text
+            prompt: self.canvas.describe_spatial(
+                &selected,
+                &self.frames.borrow(),
+                self.viewport.get(),
             ),
             session: session.filter(|s| s.fits(&cwd)).map(|s| s.id.clone()),
             cwd: cwd.clone(),
         };
         let auto = !prefs.settings.solo_start && std::env::var_os("AGENTIX_DEMO").is_none();
         if let Some((tasks, automatic)) = parallel::tasks(&message.text, &selected, auto) {
-            let mut base = request;
-            base.prompt =
-                self.canvas
-                    .describe_spatial(&selected, &self.frames.borrow(), self.viewport.get());
+            let base = request;
             let prefix = format!("run{}_", store::now());
             let make = |lane: usize| {
                 let mut req = base.clone();
@@ -475,6 +455,9 @@ impl Board {
             self.attach_team(others, prefix, automatic, cx);
             return;
         }
+        let mut request = request;
+        request.prompt.push_str("\n\n");
+        request.prompt.push_str(&message.text);
         let source = Source::start(request, self.turn, cx);
         self.listen(source, provider, cwd, message, cx);
     }
@@ -518,7 +501,7 @@ impl Board {
             });
         });
         self.last_input = None;
-        self.history.record(self.canvas.clone());
+        self.history.record(&self.canvas);
         self.failure = None;
         self.touched = None;
         self.activity = Some("Denkt nach".into());
@@ -541,22 +524,8 @@ impl Board {
         let Some(reply) = &mut self.reply else {
             return;
         };
-        if reply.team.is_some()
-            && matches!(event, Event::Done | Event::Failed(_))
-            && !reply.pending.is_empty()
-        {
-            // The primary closed before confirming delivery. Do not wait for helpers.
-            let mut next = reply.pending.pop_front().unwrap();
-            for more in reply.pending.drain(..) {
-                next.text.push_str("\n\n");
-                next.text.push_str(&more.text);
-                next.selected.extend(more.selected);
-            }
-            self.end_reply(cx);
-            self.start(next, cx);
-            return;
-        }
-        if matches!(event, Event::Steered)
+        if reply.team.is_none()
+            && matches!(event, Event::Steered)
             && let Some(sent) = reply.pending.pop_front()
         {
             reply.message.text.push_str("\n\n");
@@ -662,6 +631,7 @@ impl Board {
             let ops = reply.parser.finish();
             self.apply(ops, cx);
         }
+        self.last_input = None;
         self.activity = None;
         self.save_soon(cx);
         !self.history.settle(&self.canvas)
@@ -683,7 +653,7 @@ impl Board {
 
     // Changes by the user
 
-    /// Runs `change` as one undo step. While the agent writes, it belongs to the reply.
+    /// Runs `change` as one undo step.
     fn edit(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Self)) {
         self.begin_edit();
         change(self);
@@ -694,8 +664,10 @@ impl Board {
 
     pub fn begin_edit(&mut self) {
         self.last_input = None;
-        if !self.busy() {
-            self.history.record(self.canvas.clone());
+        if self.busy() {
+            self.history.begin_manual();
+        } else {
+            self.history.record(&self.canvas);
         }
     }
 
@@ -707,7 +679,10 @@ impl Board {
                     block.connections.retain(|target| !ids.contains(target));
                 }
             });
-            self.refresh(&[], cx);
+            if self.busy() {
+                self.history.manual_delete(ids);
+            }
+            self.refresh(ids, cx);
         }
     }
 
@@ -758,6 +733,12 @@ impl Board {
                 let block = &mut board.canvas.blocks[i];
                 block.pin = Some(pin);
                 block.dashboard = Some(row);
+                if board.reply.is_some() {
+                    board.history.manual_block(&block.id, |b| {
+                        b.pin = Some(pin);
+                        b.dashboard = Some(row);
+                    });
+                }
             }
         });
     }
@@ -768,6 +749,12 @@ impl Board {
                 if ids.contains(&block.id) {
                     block.pin = None;
                     block.dashboard = None;
+                    if board.reply.is_some() {
+                        board.history.manual_block(&block.id, |b| {
+                            b.pin = None;
+                            b.dashboard = None;
+                        });
+                    }
                 }
             }
         });
@@ -778,6 +765,12 @@ impl Board {
         if let Some(block) = self.block_mut(id) {
             block.pin = Some(pin);
             block.dashboard = None;
+            if self.busy() {
+                self.history.manual_block(id, |b| {
+                    b.pin = Some(pin);
+                    b.dashboard = None;
+                });
+            }
             self.save_soon(cx);
             cx.notify();
         }
@@ -787,6 +780,9 @@ impl Board {
         let title = Some(title.trim().to_owned()).filter(|t| !t.is_empty());
         if title != self.canvas.title {
             self.edit(cx, |board| board.canvas.title = title);
+            if self.busy() {
+                self.history.manual_title(&self.canvas.title);
+            }
         }
     }
 

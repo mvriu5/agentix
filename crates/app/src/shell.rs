@@ -230,10 +230,16 @@ impl Shell {
             return;
         }
         self.input.update(cx, |input, cx| input.set_text("", cx));
-        if let Some((id, note)) = text.strip_prefix("/note ").and_then(|v| v.split_once(' '))
-            && self.board.read(cx).block(id).is_some()
-        {
-            self.board.update(cx, |b, cx| b.comment(id, note, cx));
+        if text.split_whitespace().next() == Some("/note") {
+            let args = text["/note".len()..].trim();
+            if let Some((id, note)) = args.split_once(char::is_whitespace)
+                && self.board.read(cx).block(id).is_some()
+            {
+                self.board.update(cx, |b, cx| b.comment(id, note.trim(), cx));
+            } else {
+                self.notice = Some("Kommentar oder Zielblock fehlt".into());
+                self.input.update(cx, |input, cx| input.set_text(&text, cx));
+            }
             return;
         }
         self.board.update(cx, |board, cx| board.send(text, cx));

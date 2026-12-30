@@ -48,34 +48,16 @@ pub(super) fn workload(text: &str, selected: usize) -> usize {
     .iter()
     .filter(|group| group.iter().any(|w| words.contains(w)))
     .count();
-    let clauses = 1 + lower.matches("; ").count() + lower.matches(". ").count();
-    let actions = [
-        " und erstelle ",
-        " und ergänze ",
-        " und füge ",
-        " und zeige ",
-        " und zeichne ",
-        " und ändere ",
-        " and create ",
-        " and add ",
-        " and show ",
-    ]
-    .iter()
-    .map(|pattern| lower.matches(pattern).count())
-    .sum::<usize>()
-        + 1;
-    let broad = if words.contains("dashboard") || words.contains("dossier") {
-        2
-    } else {
+    // A single transformation often names both the input and the output.
+    // Require an enumeration before treating multiple nouns as deliverables.
+    let enumerated = lower.contains(',') || words.contains("und") || words.contains("and");
+    let outputs = if enumerated { outputs } else { 1 };
+    let items = if selected == 1 && outputs <= 1 {
         1
+    } else {
+        items
     };
-    selected
-        .max(items)
-        .max(outputs)
-        .max(clauses)
-        .max(actions)
-        .max(broad)
-        .min(MAX_AGENTS)
+    items.max(outputs).clamp(1, MAX_AGENTS)
 }
 
 pub(super) fn tasks(text: &str, selected: &[String], auto: bool) -> Option<(Vec<String>, bool)> {
@@ -117,6 +99,8 @@ pub(super) struct Team {
     workers: Vec<(Source, Task<()>)>,
     owners: HashMap<String, usize>,
     existing: HashSet<String>,
+    /// One set per pending follow-up, in send order. Streams acknowledge FIFO.
+    receipts: VecDeque<HashSet<usize>>,
 }
 impl Team {
     pub(super) fn count(&self) -> usize {
@@ -164,7 +148,25 @@ impl Team {
             }
             lane.status = "Übermittelt Nachricht".into();
         }
+        self.receipts.push_back(
+            self.lanes
+                .iter()
+                .enumerate()
+                .filter_map(|(i, lane)| (!lane.done).then_some(i))
+                .collect(),
+        );
         true
+    }
+
+    fn acknowledge(&mut self, lane: usize) -> bool {
+        for waiting in &mut self.receipts {
+            if waiting.remove(&lane) {
+                break;
+            }
+        }
+        self.receipts
+            .pop_front_if(|waiting| waiting.is_empty())
+            .is_some()
     }
 
     fn scope(&mut self, lane: usize, ops: Vec<Op>) -> Vec<Op> {
@@ -318,6 +320,7 @@ impl Board {
             prefix,
             workers,
             owners,
+            receipts: VecDeque::new(),
             existing: if automatic {
                 reply.before.iter().cloned().collect()
             } else {
@@ -327,7 +330,10 @@ impl Board {
         self.activity = Some(format!("{count} Agenten arbeiten"));
     }
     pub(super) fn lane_event(&mut self, i: usize, event: Event, cx: &mut Context<Self>) {
-        let Some(team) = self.reply.as_mut().and_then(|r| r.team.as_mut()) else {
+        let Some(reply) = self.reply.as_mut() else {
+            return;
+        };
+        let Some(team) = reply.team.as_mut() else {
             return;
         };
         if team.lanes[i].done {
@@ -345,6 +351,13 @@ impl Board {
             }
             Event::Steered => {
                 team.lanes[i].status = "Nachricht übermittelt".into();
+                if team.acknowledge(i)
+                    && let Some(sent) = reply.pending.pop_front()
+                {
+                    reply.message.text.push_str("\n\n");
+                    reply.message.text.push_str(&sent.text);
+                    reply.message.selected.extend(sent.selected);
+                }
                 vec![]
             }
             Event::Activity(status) => {
@@ -378,6 +391,7 @@ impl Board {
         self.apply(ops, cx);
         if done {
             let reply = self.reply.as_mut().unwrap();
+            reply.prepare_recovery(&self.canvas);
             reply.pending.append(&mut self.queue);
             self.queue = std::mem::take(&mut reply.pending);
             self.finish(cx);
@@ -389,5 +403,32 @@ impl Board {
             }
         }
         cx.notify();
+    }
+}
+
+impl Reply {
+    pub(super) fn prepare_recovery(&mut self, canvas: &Canvas) {
+        let team = self.team.as_ref().unwrap();
+        for (message, waiting) in self.pending.iter_mut().zip(&team.receipts) {
+            let targets: Vec<_> = canvas
+                .blocks
+                .iter()
+                .filter(|block| {
+                    (message.selected.is_empty() || message.selected.contains(&block.id))
+                        && waiting.iter().any(|lane| {
+                            team.owners.get(&block.id) == Some(lane)
+                                || block.id.starts_with(&format!("{}{lane}_", team.prefix))
+                        })
+                })
+                .map(|block| block.id.clone())
+                .collect();
+            if !targets.is_empty() {
+                message.selected = targets;
+            }
+            message.text = format!(
+                "Recover an unconfirmed follow-up. Complete only missing changes, preserving completed work.\n{}",
+                message.text
+            );
+        }
     }
 }

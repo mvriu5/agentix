@@ -1,94 +1,69 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Kind {
+// A single spelling for saved documents and the agent protocol.
+macro_rules! block_kinds {
+    ($($(#[$attr:meta])* $kind:ident => $name:literal,)+) => {
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+        pub enum Kind {
+            $($(#[$attr])* #[serde(rename = $name)] $kind,)+
+        }
+        impl Kind {
+            pub fn as_str(self) -> &'static str {
+                match self { $(Self::$kind => $name,)+ }
+            }
+            pub fn parse(name: &str) -> Self {
+                match name.trim().to_ascii_lowercase().as_str() {
+                    $($name => Self::$kind,)+
+                    "table" => Self::Grid,
+                    "controls" => Self::Form,
+                    "embed" => Self::Iframe,
+                    "3d" => Self::Scene,
+                    "preview" | "code" => Self::Widget,
+                    _ => Self::Text,
+                }
+            }
+        }
+        #[test]
+        fn canonical_names_round_trip() {
+            $(assert_eq!(Kind::parse(Kind::$kind.as_str()), Kind::$kind);
+              assert_eq!(serde_json::to_value(Kind::$kind).unwrap(), $name);)+
+        }
+    };
+}
+
+block_kinds! {
     /// Markdown.
     #[default]
-    Text,
+    Text => "text",
     /// JSON, see `guide.md`.
-    Chart,
+    Chart => "chart",
     /// JSON, see `guide.md`.
-    Stats,
+    Stats => "stats",
     /// JSON `{"src", "alt"}`: an http(s) URL or a local path.
-    Image,
+    Image => "image",
     /// Raw SVG markup.
-    Svg,
-    Grid,
-    Comparison,
-    Form,
-    Variants,
-    Live,
+    Svg => "svg",
+    Grid => "grid",
+    Comparison => "comparison",
+    Form => "form",
+    Variants => "variants",
+    Live => "live",
     /// Click-to-load web content, always shown in the preview drawer.
     #[serde(alias = "embed")]
-    Iframe,
-    Tool,
-    Kanban,
-    Calendar,
-    Timeline,
-    Mindmap,
-    Flowchart,
-    Map,
-    Scene,
-    Simulation,
-    Widget,
+    Iframe => "iframe",
+    Tool => "tool",
+    Kanban => "kanban",
+    Calendar => "calendar",
+    Timeline => "timeline",
+    Mindmap => "mindmap",
+    Flowchart => "flowchart",
+    Map => "map",
+    Scene => "scene",
+    Simulation => "simulation",
+    Widget => "widget",
 }
 
 impl Kind {
-    /// The name used in tags and in saved files.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Kind::Text => "text",
-            Kind::Chart => "chart",
-            Kind::Stats => "stats",
-            Kind::Image => "image",
-            Kind::Svg => "svg",
-            Kind::Grid => "grid",
-            Kind::Comparison => "comparison",
-            Kind::Form => "form",
-            Kind::Variants => "variants",
-            Kind::Live => "live",
-            Kind::Iframe => "iframe",
-            Kind::Tool => "tool",
-            Kind::Kanban => "kanban",
-            Kind::Calendar => "calendar",
-            Kind::Timeline => "timeline",
-            Kind::Mindmap => "mindmap",
-            Kind::Flowchart => "flowchart",
-            Kind::Map => "map",
-            Kind::Scene => "scene",
-            Kind::Simulation => "simulation",
-            Kind::Widget => "widget",
-        }
-    }
-
-    /// Anything unknown is shown as text, so that nothing the agent wrote is lost.
-    pub fn parse(name: &str) -> Kind {
-        match name.trim().to_ascii_lowercase().as_str() {
-            "chart" => Kind::Chart,
-            "stats" => Kind::Stats,
-            "image" => Kind::Image,
-            "svg" => Kind::Svg,
-            "grid" | "table" => Kind::Grid,
-            "comparison" => Kind::Comparison,
-            "form" | "controls" => Kind::Form,
-            "variants" => Kind::Variants,
-            "live" => Kind::Live,
-            "tool" => Kind::Tool,
-            "iframe" | "embed" => Kind::Iframe,
-            "kanban" => Kind::Kanban,
-            "calendar" => Kind::Calendar,
-            "timeline" => Kind::Timeline,
-            "mindmap" => Kind::Mindmap,
-            "flowchart" => Kind::Flowchart,
-            "map" => Kind::Map,
-            "scene" | "3d" => Kind::Scene,
-            "simulation" => Kind::Simulation,
-            "widget" | "preview" | "code" => Kind::Widget,
-            _ => Kind::Text,
-        }
-    }
-
     pub fn is_json(self) -> bool {
         !matches!(self, Kind::Text | Kind::Svg)
     }
@@ -194,4 +169,19 @@ pub struct Canvas {
     pub title: Option<String>,
     /// Reading order, which is also the layout order of blocks without a pin.
     pub blocks: Vec<Block>,
+}
+
+#[test]
+fn protocol_aliases() {
+    for (name, kind) in [
+        (" TABLE ", Kind::Grid),
+        ("controls", Kind::Form),
+        ("embed", Kind::Iframe),
+        ("3d", Kind::Scene),
+        ("preview", Kind::Widget),
+        ("code", Kind::Widget),
+        ("unknown", Kind::Text),
+    ] {
+        assert_eq!(Kind::parse(name), kind);
+    }
 }

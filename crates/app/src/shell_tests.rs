@@ -690,3 +690,15 @@ fn pinned_sheet_reopens_in_view_with_its_data(cx: &mut TestAppContext) {
         );
     });
 }
+
+#[gpui::test]
+fn local_note_never_falls_through_to_agent(cx: &mut TestAppContext) {
+    let (t, cx) = open(cx);
+    for input in ["/note a ", "/note missing secret", "/note a private"] {
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input(input);
+        cx.simulate_keystrokes("enter");
+        assert!(!t.board(cx, |b| b.busy()));
+    }
+    assert_eq!(t.board(cx, |b| b.block("a").unwrap().comments.clone()), ["private"]);
+}
