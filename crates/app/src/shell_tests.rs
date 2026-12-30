@@ -88,6 +88,46 @@ fn drag(from: Point<Pixels>, to: Point<Pixels>, cx: &mut VisualTestContext) {
     cx.simulate_mouse_up(to, MouseButton::Left, none);
 }
 
+/// GPUI test windows synchronously draw invalidated views at the end of each
+/// update. This measures the CPU path, without VSync or GPU presentation.
+#[gpui::test]
+#[ignore = "timing benchmark: run canvas_pan_benchmark -- --ignored --nocapture"]
+fn canvas_pan_benchmark(cx: &mut TestAppContext) {
+    let blocks = (0..1000)
+        .map(|i| Block {
+            id: format!("note-{i}"),
+            width: Width::Third,
+            body: format!("## Abschnitt {i}\n\nEin Absatz mit **Details** und einer Liste.\n\n- Planung\n- Entwurf\n- Umsetzung"),
+            ..Default::default()
+        })
+        .collect();
+    let (t, cx) = open_blocks(cx, blocks);
+    let canvas = t.shell.read_with(cx, |s, _| s.canvas.clone());
+    for zoom in [1., crate::camera::MIN_ZOOM] {
+        canvas.update(cx, |v, cx| v.restore([600., 0., zoom], cx));
+        cx.run_until_parked();
+        let mut times = Vec::with_capacity(120);
+        for i in 0..130 {
+            let start = std::time::Instant::now();
+            canvas.update(cx, |v, cx| v.web_scroll((0., 24.), (0., 0.), false, cx));
+            let elapsed = start.elapsed().as_secs_f64() * 1000.;
+            if i >= 10 {
+                times.push(elapsed);
+            }
+        }
+        // Check a value written by the surface during prepaint, not just camera state.
+        let top = t.board(cx, |b| b.viewport.get().unwrap().top);
+        assert!(top * zoom >= 130. * 24., "canvas did not repaint: {top}");
+        times.sort_by(f64::total_cmp);
+        println!(
+            "GPUI pan, 1000 blocks, {:.0}% zoom, 120 samples: median {:.2} ms, p95 {:.2} ms",
+            zoom * 100.,
+            (times[59] + times[60]) / 2.,
+            times[113],
+        );
+    }
+}
+
 #[gpui::test]
 fn editing_one_form_does_not_type_into_the_composer_or_a_sibling(cx: &mut TestAppContext) {
     let form = |id: &str| Block {
@@ -240,7 +280,21 @@ fn a_new_canvas_leaves_the_old_one_saved(cx: &mut TestAppContext) {
     t.shell.update_in(cx, |shell, window, cx| {
         shell.open(Some("1".into()), window, cx)
     });
+    cx.run_until_parked();
     assert_eq!(t.board(cx, |b| b.canvas.blocks.len()), 2);
+}
+
+#[gpui::test]
+fn newer_canvas_request_cancels_pending_load(cx: &mut TestAppContext) {
+    let (t, cx) = open(cx);
+    t.shell.update_in(cx, |s, w, cx| {
+        s.open(None, w, cx);
+        s.open(Some("1".into()), w, cx);
+        assert!(s.sidebar.opening.is_some());
+        s.open(None, w, cx);
+    });
+    cx.run_until_parked();
+    assert!(t.board(cx, |b| b.canvas.blocks.is_empty()));
 }
 
 #[gpui::test]
@@ -269,6 +323,40 @@ fn dragging_over_text_selects_it_and_the_grip_moves_the_block(cx: &mut TestAppCo
     assert_eq!(t.selected(cx), ["c"]);
     drag(at(-10., top + 10.), at(90., top + 60.), cx);
     assert_eq!(t.pin("c", cx), Some((100., top + 50., None)));
+}
+
+#[gpui::test]
+fn auto_layout_is_one_click_and_one_undo_step(cx: &mut TestAppContext) {
+    let (t, cx) = open(cx);
+    t.shell.update_in(cx, |shell, _, cx| {
+        shell.board.update(cx, |b, cx| {
+            b.canvas.blocks[0].pin = Some(agentix_core::model::Pin {
+                x: 900.,
+                y: 500.,
+                w: Some(360.),
+            });
+            b.canvas.blocks[0].connections.push("b".into());
+            b.canvas.blocks[1].group = Some("pair".into());
+            b.canvas.blocks[2].group = Some("pair".into());
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    let before = t.board(cx, |b| b.canvas.clone());
+    let button = cx.debug_bounds("auto-layout").unwrap().center();
+    cx.simulate_click(button, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(t.pin("a", cx), Some((0., 0., Some(360.))));
+    let after = t.board(cx, |b| b.canvas.clone());
+    assert!(after.blocks.iter().all(|block| block.dashboard.is_some()));
+    assert_eq!(after.blocks[0].connections, ["b"]);
+    assert_eq!(after.blocks[2].group.as_deref(), Some("pair"));
+    cx.simulate_click(button, Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(t.board(cx, |b| b.canvas.clone()), before);
+    cx.simulate_keystrokes("ctrl-shift-z");
+    assert_eq!(t.board(cx, |b| b.canvas.clone()), after);
 }
 
 #[gpui::test]
@@ -459,7 +547,51 @@ fn profile_is_anchored_below_the_canvas_list(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn sidebar_popovers_handle_clicks_without_hiding_editors(cx: &mut TestAppContext) {
+fn drag_canvas_and_rename_keep_manual_order(cx: &mut TestAppContext) {
+    let (t, cx) = open(cx);
+    let store = t
+        .shell
+        .read_with(cx, |s, cx| s.prefs.read(cx).store.clone());
+    store
+        .save(
+            "2",
+            store.version(),
+            &Document {
+                modified: 5,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    cx.simulate_keystrokes("ctrl-b");
+    cx.run_until_parked();
+    let from = cx.debug_bounds("canvas-0").unwrap().center();
+    let to = cx.debug_bounds("canvas-1").unwrap().center();
+    drag(from, to, cx);
+    cx.run_until_parked();
+    t.shell.update_in(cx, |s, _, cx| s.flush(cx));
+    assert_eq!(store.settings().canvas_order, ["1", "2"]);
+    let rename = cx.debug_bounds("rename-0").unwrap().center();
+    cx.simulate_click(rename, Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-a n e u enter");
+    cx.run_until_parked();
+    assert_eq!(
+        store.load("1").unwrap().canvas.title.as_deref(),
+        Some("neu")
+    );
+    store
+        .save("3", store.version(), &Document::default())
+        .unwrap();
+    let ids = t.shell.read_with(cx, |s, cx| {
+        let mut entries = store.list();
+        s.order_canvases(&mut entries, cx);
+        entries.into_iter().map(|e| e.id).collect::<Vec<_>>()
+    });
+    assert_eq!(ids, ["3", "1", "2"]);
+}
+
+#[gpui::test]
+fn sidebar_actions_stay_inline_and_settings_open_from_profile(cx: &mut TestAppContext) {
     let (t, cx) = open(cx);
     cx.simulate_keystrokes("ctrl-b");
     cx.run_until_parked();
@@ -470,24 +602,22 @@ fn sidebar_popovers_handle_clicks_without_hiding_editors(cx: &mut TestAppContext
         cx.run_until_parked();
     };
     click("delete-0", cx);
+    assert!(t.shell.read_with(cx, |s, _| !s.menu.is_open()));
+    click("keep", cx);
+    assert!(cx.debug_bounds("keep").is_none());
+    cx.simulate_click(point(px(68.), px(865.)), Modifiers::none());
+    cx.run_until_parked();
+    assert!(t.shell.read_with(cx, |s, cx| !s.canvas.read(cx).blocked));
+    assert!(cx.debug_bounds("Integrationen").is_none());
+    assert!(cx.debug_bounds("Nutzung").is_none());
+    click("Einstellungen", cx);
     assert!(
         t.shell
-            .read_with(cx, |s, _| matches!(s.menu, Menu::Delete { .. }))
+            .read_with(cx, |s, _| s.browser.is_some() && !s.menu.is_open())
     );
-    click("keep", cx);
-    assert!(t.shell.read_with(cx, |s, _| !s.menu.is_open()));
-    for label in ["Einstellungen", "Integrationen", "Nutzung"] {
-        cx.simulate_click(point(px(68.), px(865.)), Modifiers::none());
-        cx.run_until_parked();
-        assert!(t.shell.read_with(cx, |s, cx| !s.canvas.read(cx).blocked));
-        click(label, cx);
-        assert!(
-            t.shell
-                .read_with(cx, |s, _| s.browser.is_some() && !s.menu.is_open())
-        );
-        cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
-    }
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(t.shell.read_with(cx, |s, _| s.browser.is_none()));
 }
 
 #[gpui::test]

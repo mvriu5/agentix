@@ -392,7 +392,7 @@ fn legend(chart: &Chart, scale: f32) -> impl IntoElement + use<> {
         .series
         .iter()
         .map(|one| {
-            let key = div().flex_none().bg(rgb(one.color));
+            let key = div().flex_none().bg(rgb(one.color.resolve()));
             let key = match one.kind {
                 Kind::Line => key.w(s(14.)).h(s(3.)).rounded(s(1.5)),
                 Kind::Scatter => key.size(s(9.)).rounded(s(4.5)),
@@ -434,7 +434,7 @@ fn slice_table(chart: &Chart, scale: f32) -> impl IntoElement + use<> {
                 .items_center()
                 .gap(s(10.))
                 .py(s(5.))
-                .child(div().flex_none().size(s(10.)).rounded(s(3.)).bg(rgb(*color)))
+                .child(div().flex_none().size(s(10.)).rounded(s(3.)).bg(rgb(color.resolve())))
                 .child(div().flex_1().min_w_0().truncate().child(SharedString::from(name.clone())))
                 .child(
                     div()

@@ -82,35 +82,56 @@ impl Book {
 }
 impl Shell {
     #[cfg(any(windows, target_os = "macos"))]
-    fn load_accounts(&self, handle: std::rc::Weak<Session>, cx: &mut Context<Self>) {
+    fn load_accounts(
+        &self,
+        handle: std::rc::Weak<Session>,
+        claude_only: bool,
+        cx: &mut Context<Self>,
+    ) {
         use agentix_core::agent::{Provider, Status};
         let prefs = self.prefs.clone();
-        let jobs = Provider::ALL.map(|provider| {
-            let status = prefs
-                .read(cx)
-                .agents
-                .get(&provider)
-                .map(|a| a.status.clone());
-            cx.background_spawn(async move {
-                let mut info = provider.account().unwrap_or_else(|| {
-                    let reason = match status {
-                        Some(Status::Missing) => "Nicht installiert",
-                        Some(Status::SignedOut) => "Nicht angemeldet",
-                        _ => "Kontodaten nicht verfügbar",
-                    };
-                    json!({"error":reason})
-                });
-                info["provider"] = json!(provider.name());
-                (provider, info)
+        let jobs: Vec<_> = Provider::ALL
+            .into_iter()
+            .filter(|p| !claude_only || *p == Provider::Claude)
+            .map(|provider| {
+                let status = prefs
+                    .read(cx)
+                    .agents
+                    .get(&provider)
+                    .map(|a| a.status.clone());
+                cx.background_spawn(async move {
+                    let mut info = provider.account().unwrap_or_else(|| {
+                        let reason = match status {
+                            Some(Status::Missing) => "Nicht installiert",
+                            Some(Status::SignedOut) => "Nicht angemeldet",
+                            _ => "Kontodaten nicht verfügbar",
+                        };
+                        json!({"error":reason})
+                    });
+                    info["provider"] = json!(provider.name());
+                    (provider, info)
+                })
             })
-        });
+            .collect();
         cx.spawn(async move |this, cx| {
             let mut accounts = vec![];
             for job in jobs {
                 let (provider, mut info) = job.await;
                 if provider == Provider::Claude {
                     prefs.read_with(cx, |p, _| {
-                        info["windows"] = json!(p.claude_windows);
+                        let mut windows = info["windows"]
+                            .take()
+                            .as_array()
+                            .cloned()
+                            .unwrap_or_default();
+                        if info["error"].is_null() {
+                            merge_usage(
+                                &mut windows,
+                                &p.claude_windows,
+                                crate::store::now() / 1000,
+                            );
+                        }
+                        info["windows"] = json!(windows);
                         info["tokens"] = json!(p.claude_tokens);
                     });
                 }
@@ -155,6 +176,17 @@ impl Shell {
             .child(initials)
             .into_any_element()
     }
+    #[cfg(any(windows, target_os = "macos"))]
+    pub fn welcome(&mut self, cx: &mut Context<Self>) {
+        let prefs = self.prefs.read(cx);
+        if prefs.store.is_first()
+            && !prefs.settings.name_confirmed
+            && prefs.settings.profiles.active_name() == local_name()
+        {
+            self.settings_drawer("Willkommen", cx);
+        }
+    }
+
     pub fn settings_drawer(&mut self, tab: &str, cx: &mut Context<Self>) {
         self.menu = Menu::None;
         let mut book = self.prefs.read(cx).settings.profiles.clone();
@@ -167,44 +199,144 @@ impl Shell {
             revision: Default::default(),
             tx,
             files: vec![],
-            data: json!({"tool":"settings","book":book,"tab":tab}).to_string(),
+            data: json!({"tool":"settings","book":book,"tab":tab,"dark":theme::is_dark()})
+                .to_string(),
         });
-        self.browser = Some(Drawer::tool("Einstellungen".into(), session.clone()));
+        let welcome = tab == "Willkommen";
+        let title = if welcome {
+            "Willkommen bei Agentix"
+        } else {
+            "Einstellungen"
+        };
+        self.browser = Some(Drawer::tool(title.into(), session.clone()));
         let handle = Rc::downgrade(&session);
-        let prefs = self.prefs.clone();
-        cx.spawn(async move|this,cx|{
- while let Ok(raw)=rx.recv().await{
- let Ok(msg)=serde_json::from_str::<serde_json::Value>(&raw)else{continue};
- if msg["openClaudeUsage"]==true {
-    let _=this.update(cx,|s,cx|{
-        if handle.upgrade().is_some_and(|session|s.browser.as_ref().is_some_and(|d|d.owns(&session))){
-            cx.open_url("https://claude.ai/settings/usage");
-        }
-    });
-    continue;
- }
- #[cfg(any(windows,target_os="macos"))]
- if msg["accounts"]==true{
-    let _=this.update(cx,|s,cx|s.load_accounts(handle.clone(),cx));
-    continue;
- }
- if let Some(data)=msg.get("book")&&let Ok(next)=serde_json::from_value::<Book>(data.clone())&&next.valid(){
- let _=this.update(cx,|_,cx|prefs.update(cx,|p,cx|p.change(cx,|s|s.profiles=next)));
- }
- if let Some(index)=msg["connect"].as_u64(){
- let _=this.update(cx,|s,cx|{
- if !handle.upgrade().is_some_and(|session|s.browser.as_ref().is_some_and(|d|d.owns(&session))){return}
- let book=&prefs.read(cx).settings.profiles;
- let Some(l)=book.profiles.get(book.active).and_then(|p|p.links.get(index as usize))else{return};
- let block=Block{kind:Kind::Live,title:Some(l.name.clone()),body:json!({"label":l.name,"url":l.url,"path":l.path,"interval":l.interval,"profile":book.active_name()}).to_string(),..Default::default()};
- s.browser=None;s.board.update(cx,|b,cx|b.add_blocks(vec![block],cx));cx.notify();
- });
- }
- }
- }).detach();
+        cx.spawn(async move |this, cx| {
+            while let Ok(raw) = rx.recv().await {
+                let Ok(msg) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                    continue;
+                };
+                let _ = this.update(cx, |s, cx| {
+                    if !handle
+                        .upgrade()
+                        .is_some_and(|session| s.browser.as_ref().is_some_and(|d| d.owns(&session)))
+                    {
+                        return;
+                    }
+                    if let Some(dark) = msg["dark"].as_bool() {
+                        theme::set_dark(dark);
+                        s.prefs.update(cx, |p, cx| {
+                            p.change(cx, |settings| settings.dark_mode = dark)
+                        });
+                        #[cfg(any(windows, target_os = "macos"))]
+                        for editor in s.canvas.read(cx).editors.values() {
+                            editor.apply_theme();
+                        }
+                        cx.refresh_windows();
+                        cx.notify();
+                        return;
+                    }
+                    if msg["openClaudeUsage"] == true {
+                        cx.open_url("https://claude.ai/settings/usage");
+                        return;
+                    }
+                    #[cfg(any(windows, target_os = "macos"))]
+                    if msg["accounts"] == true {
+                        s.load_accounts(handle.clone(), msg["claudeOnly"] == true, cx);
+                        return;
+                    }
+                    if let Some(data) = msg.get("book")
+                        && let Ok(next) = serde_json::from_value::<Book>(data.clone())
+                        && next.valid()
+                    {
+                        s.prefs.update(cx, |p, cx| {
+                            p.change(cx, |settings| {
+                                settings.name_confirmed |= welcome
+                                    || next.active_name() != settings.profiles.active_name();
+                                settings.profiles = next;
+                            })
+                        });
+                        if welcome && msg["welcome"] == true {
+                            s.browser = None;
+                            cx.notify();
+                        }
+                    }
+                    if let Some(index) = msg["connect"].as_u64() {
+                        let book = &s.prefs.read(cx).settings.profiles;
+                        let Some(link) = book
+                            .profiles
+                            .get(book.active)
+                            .and_then(|p| p.links.get(index as usize))
+                        else {
+                            return;
+                        };
+                        let block = Block {
+                            kind: Kind::Live,
+                            title: Some(link.name.clone()),
+                            body: json!({
+                                "label": link.name, "url": link.url, "path": link.path,
+                                "interval": link.interval, "profile": book.active_name()
+                            })
+                            .to_string(),
+                            ..Default::default()
+                        };
+                        s.browser = None;
+                        s.board.update(cx, |b, cx| b.add_blocks(vec![block], cx));
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
         cx.notify();
     }
 }
+fn merge_usage(windows: &mut Vec<serde_json::Value>, events: &[serde_json::Value], now: u64) {
+    for event in events {
+        let observed = event["observed"].as_u64().unwrap_or(0);
+        if event["reset"].as_u64().is_some_and(|reset| reset <= now)
+            || (event["reset"].is_null() && now.saturating_sub(observed) > 300)
+        {
+            continue;
+        }
+        if let Some(old) = windows
+            .iter_mut()
+            .find(|w| w["minutes"] == event["minutes"])
+        {
+            if old["observed"].as_u64().unwrap_or(0) > observed
+                || (event["percent"].is_null()
+                    && event["blocked"] != true
+                    && (event["reset"].is_null() || event["reset"] == old["reset"]))
+            {
+                continue;
+            }
+            *old = event.clone();
+        } else {
+            windows.push(event.clone());
+        }
+    }
+}
+
+#[test]
+fn partial_events_do_not_erase_claude_percentages() {
+    let mut windows = vec![json!({"minutes":300,"reset":200,"percent":28,"observed":80})];
+    merge_usage(
+        &mut windows,
+        &[
+            json!({"minutes":300,"reset":200,"observed":90}),
+            json!({"minutes":10080,"reset":99,"observed":95,"percent":98}),
+        ],
+        100,
+    );
+    assert_eq!(windows.len(), 1);
+    assert_eq!(windows[0]["percent"], 28);
+    merge_usage(
+        &mut windows,
+        &[json!({"minutes":300,"percent":31,"observed":99})],
+        100,
+    );
+    assert_eq!(windows[0]["percent"], 31);
+}
+
 #[test]
 fn profiles_only_accept_public_source_formats() {
     let mut book = Book::default();

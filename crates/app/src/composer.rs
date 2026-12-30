@@ -1,13 +1,13 @@
 //! The text field at the bottom and everything that hangs on it.
 
-mod activity;
+pub(crate) mod activity;
 
 use crate::{board::Board, menus::Menu, shell::Shell, ui};
 use agentix_blocks::theme;
 use agentix_core::agent::Status;
 use gpui::{
     Animation, AnimationExt, Context, Div, Focusable, FontWeight, MouseButton, Stateful, Window,
-    canvas, div, prelude::*, px, white,
+    canvas, div, prelude::*, px,
 };
 
 const WIDTH: f32 = 720.;
@@ -67,7 +67,7 @@ impl Shell {
                     .when_some(self.notice.clone(), |d, msg| {
                         d.child(
                             ui::button("notice")
-                                .bg(theme::surface())
+                                .bg(theme::raised())
                                 .p_2()
                                 .rounded_lg()
                                 .child(msg)
@@ -89,7 +89,7 @@ impl Shell {
             .occlude()
             .flex()
             .flex_col()
-            .bg(theme::surface())
+            .bg(theme::raised())
             .border_1()
             .border_color(theme::border())
             .rounded(px(18.))
@@ -270,7 +270,15 @@ impl Shell {
                 el.hover(|el| el.bg(theme::text().opacity(0.85)))
             })
             .when(!enabled, |el| el.cursor_default())
-            .child(ui::icon(icon, 16., white()))
+            .child(ui::icon(
+                icon,
+                16.,
+                if enabled {
+                    theme::surface()
+                } else {
+                    theme::faint()
+                },
+            ))
             .tooltip(ui::tooltip(tip))
             .on_click(cx.listener(move |shell, _, window, cx| {
                 if stops {
@@ -388,7 +396,7 @@ fn notice() -> Div {
         .px(px(10.))
         .ml(px(8.))
         .rounded(px(9.))
-        .bg(theme::surface().opacity(0.94))
+        .bg(theme::raised().opacity(0.94))
         .text_size(px(13.))
         .text_color(theme::muted())
 }

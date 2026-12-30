@@ -1,6 +1,6 @@
 //! Child processes that never outlive the run they belong to.
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -97,11 +97,25 @@ pub fn drain(mut pipe: impl Read + Send + 'static) -> thread::JoinHandle<String>
 
 /// Runs a short command and returns its exit success, stdout and stderr.
 pub fn capture(command: &mut Command, limit: Duration) -> io::Result<(bool, String, String)> {
+    capture_request(command, limit, b"")
+}
+
+/// One small control message followed by EOF, without an interactive session.
+pub fn capture_request(
+    command: &mut Command,
+    limit: Duration,
+    request: &[u8],
+) -> io::Result<(bool, String, String)> {
     let tree = Tree::new()?;
     let mut child = tree.spawn(command)?;
-    drop(child.stdin.take());
     let out = child.stdout.take().map(drain);
     let err = child.stderr.take().map(drain);
+    if let Some(mut stdin) = child.stdin.take()
+        && let Err(error) = stdin.write_all(request)
+    {
+        tree.close(&mut child, Duration::ZERO);
+        return Err(error);
+    }
     let in_time = wait(&mut child, limit);
     tree.close(&mut child, Duration::ZERO);
     if !in_time {

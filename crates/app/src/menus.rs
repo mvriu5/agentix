@@ -19,11 +19,6 @@ pub enum Menu {
 
     Agents,
     Profile,
-    Delete {
-        id: String,
-        title: String,
-        y: f32,
-    },
 }
 
 impl Menu {
@@ -44,12 +39,9 @@ impl Shell {
         let menu = match &self.menu {
             Menu::None => return None,
 
-            Menu::Delete { id, title, y } => {
-                self.delete_menu(id.clone(), title.clone(), *y, window, cx)
-            }
             Menu::Profile => {
                 let prefs = &self.prefs.read(cx).settings.profiles;
-                let mut panel = ui::popover()
+                let panel = ui::popover()
                     .absolute()
                     .left(px(8.))
                     .bottom(px(62.))
@@ -60,20 +52,14 @@ impl Shell {
                             .text_color(theme::muted())
                             .truncate()
                             .child(prefs.active_name()),
+                    )
+                    .child(
+                        row("settings")
+                            .debug_selector(|| "Einstellungen".into())
+                            .child(ui::icon("settings", 16., theme::muted()))
+                            .child("Einstellungen")
+                            .on_click(cx.listener(|s, _, _, cx| s.settings_drawer("Profil", cx))),
                     );
-                for (i, name) in ["Einstellungen", "Integrationen", "Nutzung"]
-                    .into_iter()
-                    .enumerate()
-                {
-                    panel = panel.child(
-                        row(("profile", i))
-                            .debug_selector(move || name.into())
-                            .child(name)
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                s.settings_drawer(if i == 0 { "Profil" } else { name }, cx)
-                            })),
-                    );
-                }
                 appear("profile-menu", panel)
             }
             Menu::Agents => self.agents(window, cx),

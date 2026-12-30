@@ -1,7 +1,7 @@
 //! Read-only provider metadata. Never open a thread or forward credentials to the UI.
 use super::{
     Provider,
-    process::{Tree, capture, drain},
+    process::{Tree, capture, capture_request, drain},
 };
 use serde_json::{Value, json};
 use std::{
@@ -17,16 +17,173 @@ impl Provider {
             Self::Claude => {
                 let (ok, text, _) = capture(
                     self.command()?.args(["auth", "status", "--json"]),
-                    Duration::from_secs(12),
+                    Duration::from_secs(20),
                 )
                 .ok()?;
                 let data: Value = serde_json::from_str(&text).ok()?;
-                (ok && data["loggedIn"] == true)
-                    .then(|| json!({"email":data["email"],"plan":data["subscriptionType"].as_str().or(data["planTier"].as_str())}))
+                if !ok || data["loggedIn"] != true {
+                    return None;
+                }
+                let windows = live_claude_usage()
+                    .or_else(|| cached_claude_usage(&data))
+                    .unwrap_or_default();
+                Some(
+                    json!({"email":data["email"],"plan":data["subscriptionType"].as_str().or(data["planTier"].as_str()),"windows":windows}),
+                )
             }
             Self::Codex => codex(),
         }
     }
+}
+
+// The SDK control request has no user turn. Skip Claude Code's transcript
+// analysis, disable tools, and never persist a session for a usage check.
+fn live_claude_usage() -> Option<Vec<Value>> {
+    let request = json!({"type":"control_request","request_id":"usage",
+        "request":{"subtype":"get_usage","skip_behaviors":true}});
+    let (ok, output, _) = capture_request(
+        Provider::Claude.command()?.args([
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--no-session-persistence",
+            "--setting-sources",
+            "",
+            "--strict-mcp-config",
+            "--disable-slash-commands",
+            "--tools",
+            "",
+        ]),
+        Duration::from_secs(20),
+        format!("{request}\n").as_bytes(),
+    )
+    .ok()?;
+    if !ok {
+        return None;
+    }
+    usage_reply(&output, jiff::Timestamp::now().as_second() as u64)
+}
+
+fn usage_reply(output: &str, now: u64) -> Option<Vec<Value>> {
+    output.lines().find_map(|line| {
+        let msg = serde_json::from_str::<Value>(line).ok()?;
+        let reply = &msg["response"];
+        let data = &reply["response"];
+        if msg["type"] != "control_response"
+            || reply["request_id"] != "usage"
+            || reply["subtype"] != "success"
+            || data["rate_limits_available"] != true
+            || !data["rate_limits"].is_object()
+        {
+            return None;
+        }
+        let windows = plan_windows(&data["rate_limits"], now, now, false);
+        (!windows.is_empty()).then_some(windows)
+    })
+}
+
+// Claude Code stores its last subscription snapshot separately from the stream.
+// Only deserialize account matching fields and the two public usage windows.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClaudeConfig {
+    oauth_account: Identity,
+    cached_usage_utilization: Snapshot,
+}
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Identity {
+    account_uuid: String,
+    email_address: String,
+    organization_uuid: Option<String>,
+}
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Snapshot {
+    account_uuid: String,
+    fetched_at_ms: u64,
+    utilization: Value,
+}
+
+fn cached_claude_usage(account: &Value) -> Option<Vec<Value>> {
+    let path = match std::env::var_os("CLAUDE_CONFIG_DIR") {
+        Some(dir) if !dir.is_empty() => std::path::PathBuf::from(dir).join(".claude.json"),
+        _ => dirs::home_dir()?.join(".claude.json"),
+    };
+    let config: ClaudeConfig = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    config.windows(account, jiff::Timestamp::now().as_second() as u64)
+}
+
+impl ClaudeConfig {
+    fn windows(self, account: &Value, now: u64) -> Option<Vec<Value>> {
+        let identity = self.oauth_account;
+        let cache = self.cached_usage_utilization;
+        let observed = cache.fetched_at_ms / 1000;
+        if identity.account_uuid.is_empty()
+            || identity.account_uuid != cache.account_uuid
+            || !identity
+                .email_address
+                .eq_ignore_ascii_case(account["email"].as_str()?)
+            || account["orgId"]
+                .as_str()
+                .is_some_and(|id| Some(id) != identity.organization_uuid.as_deref())
+            || observed > now + 60
+        {
+            return None;
+        }
+        Some(plan_windows(&cache.utilization, observed, now, true))
+    }
+}
+
+fn plan_windows(limits: &Value, observed: u64, now: u64, cached: bool) -> Vec<Value> {
+    let mut windows = vec![];
+    for (key, kind, minutes) in [
+        ("five_hour", "session", 300u64),
+        ("seven_day", "weekly_all", 10080),
+    ] {
+        let mut item = &limits[key];
+        if item.is_null()
+            && let Some(limit) = limits["limits"]
+                .as_array()
+                .and_then(|list| list.iter().find(|limit| limit["kind"] == kind))
+        {
+            item = limit;
+        }
+        // Both the control reply and cache report percentages, unlike stream events.
+        let Some(percent) = [
+            "utilization_precise",
+            "percent_precise",
+            "utilization",
+            "percent",
+        ]
+        .iter()
+        .find_map(|k| item[*k].as_f64())
+        .filter(|n| (0.0..=100.0).contains(n)) else {
+            continue;
+        };
+        let reset = reset_seconds(&item["resets_at"]);
+        if reset.map_or(!cached && item["resets_at"].is_null(), |t| {
+            t > now && observed + minutes * 60 + 60 >= t
+        }) {
+            windows.push(json!({"minutes":minutes,"percent":percent,"reset":reset,"observed":observed,"cached":cached,"blocked":item["utilization"].as_f64()==Some(100.)}));
+        }
+    }
+    windows
+}
+
+fn reset_seconds(v: &Value) -> Option<u64> {
+    if let Some(n) = v.as_u64() {
+        return Some(if n > 10_000_000_000 { n / 1000 } else { n });
+    }
+    v.as_str()?
+        .parse::<jiff::Timestamp>()
+        .ok()?
+        .as_second()
+        .try_into()
+        .ok()
 }
 
 fn codex() -> Option<Value> {
@@ -102,10 +259,62 @@ pub(super) fn claude_window(data: &Value) -> Option<Value> {
         .map(|n| 100. * n)
         .or(data["used_percentage"].as_f64())
         .filter(|n| (0.0..=100.0).contains(n));
-    let reset = data["resetsAt"].as_u64().or(data["resets_at"].as_u64());
+    let reset = reset_seconds(&data["resetsAt"]).or_else(|| reset_seconds(&data["resets_at"]));
     Some(
         json!({"minutes":minutes,"percent":percent,"reset":reset,"blocked":data["status"]=="rejected"}),
     )
+}
+
+#[test]
+fn usage_control_reads_both_plan_windows_without_rescaling() {
+    let mut reply = json!({"type":"control_response","response":{"request_id":"usage","subtype":"success",
+    "response":{"rate_limits_available":true,"rate_limits":{
+        "five_hour":{"utilization":0,"resets_at":null},
+        "seven_day":{"utilization":31,"utilization_precise":30.9,"resets_at":"2024-01-02T00:00:00Z"}
+    }}}});
+    let parse = |v: &Value| usage_reply(&format!("ignored\n{v}\n"), 1704067200);
+    let windows = parse(&reply).unwrap();
+    assert_eq!(windows.len(), 2);
+    assert_eq!(windows[0]["percent"], 0.0);
+    assert_eq!(windows[1]["percent"], 30.9);
+    assert_eq!(windows[1]["cached"], false);
+    reply["response"]["request_id"] = json!("other");
+    assert!(parse(&reply).is_none());
+    reply["response"]["request_id"] = json!("usage");
+    reply["response"]["subtype"] = json!("error");
+    assert!(parse(&reply).is_none());
+}
+
+#[test]
+fn cache_is_account_scoped_and_expires_each_window_independently() {
+    let data = json!({
+        "oauthAccount":{"accountUuid":"a","emailAddress":"me@example.org","organizationUuid":"org"},
+        "cachedUsageUtilization":{"accountUuid":"a","fetchedAtMs":1704067200000_u64,
+            "utilization":{
+                "five_hour":{"utilization":1,"utilization_precise":0.8,"resets_at":"2024-01-01T04:00:00+01:00"},
+                "limits":[{"kind":"weekly_all","percent":24,"resets_at":1704585600000_u64}]
+            }}
+    });
+    let parse = |account, now| {
+        serde_json::from_value::<ClaudeConfig>(data.clone())
+            .unwrap()
+            .windows(&account, now)
+    };
+    let account = json!({"email":"me@example.org","orgId":"org"});
+    let both = parse(account.clone(), 1704067200).unwrap();
+    assert_eq!(both[0]["percent"], 0.8);
+    assert_eq!(both[0]["reset"], 1704078000);
+    let weekly = parse(account, 1704078000).unwrap();
+    assert_eq!(weekly.len(), 1);
+    assert_eq!(weekly[0]["percent"], 24.0);
+    assert!(parse(json!({"email":"other@example.org"}), 1704067200).is_none());
+    assert!(
+        parse(
+            json!({"email":"me@example.org","orgId":"other"}),
+            1704067200
+        )
+        .is_none()
+    );
 }
 
 #[test]
@@ -130,6 +339,17 @@ fn distinguishes_missing_usage_from_zero() {
 fn connected_accounts() {
     for provider in Provider::ALL {
         let v = provider.account().expect("No connected account");
+        if provider == Provider::Claude {
+            eprintln!(
+                "Live Claude windows: {}",
+                v["windows"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|w| w["cached"] == false)
+                    .count()
+            );
+        }
         eprintln!(
             "{} identity={} windows={}",
             provider.name(),

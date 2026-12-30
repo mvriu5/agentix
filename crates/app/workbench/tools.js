@@ -931,23 +931,119 @@ function circuit() {
     editor()
 }
 function settings() {
-    let book = d.book,
-        tab = d.tab || "Profil"
-    let accounts,
-        loading = false
+    const book = d.book,
+        current = book.profiles[book.active],
+        welcome = d.tab === "Willkommen",
+        pages = ["Profil", "Integrationen", "Nutzung"]
+    let tab = pages.includes(d.tab) ? d.tab : "Profil",
+        accounts,
+        loading = false,
+        refreshTimer,
+        nextRefresh = 0
+    root.classList.add("settings")
+    const tabs = welcome ? null : el(root, "nav", null, "settings-tabs")
+    const panel = el(root, "div")
+    if (tabs) {
+        tabs.setAttribute("aria-label", "Einstellungen")
+        for (const name of pages)
+            btn(tabs, name, () => {
+                if (tab === name) return
+                tab = name
+                scheduleUsage()
+                draw()
+                window.scrollTo(0, 0)
+            })
+    }
+    function draw() {
+        panel.replaceChildren()
+        if (tabs) {
+            tabs.style.setProperty("--index", pages.indexOf(tab))
+            for (const button of tabs.children)
+                button.setAttribute("aria-pressed", String(button.textContent === tab))
+        }
+        if (tab === "Nutzung") usage()
+        else if (tab === "Integrationen") integrations()
+        else profile()
+    }
+    function profile() {
+        const c = card(panel)
+        const line = row(c)
+        line.classList.add("profile-head")
+        const avatar = el(line, "span", null, "avatar")
+        avatar.setAttribute("aria-hidden", "true")
+        const info = el(line, "div", null, "identity")
+        el(info, "strong", welcome ? "Wie möchtest du heißen?" : current.name)
+        el(info, "small", "Lokales Profil")
+        const label = el(c, "label", "Anzeigename")
+        const name = field(label, current.name, preview)
+        name.maxLength = 60
+        name.placeholder = "Dein Name"
+        const actions = row(c)
+        el(actions, "small", welcome ? "Du kannst den Namen jederzeit ändern." : "Auf diesem Gerät gespeichert.")
+        const save = btn(actions, welcome ? "Loslegen" : "Speichern", () => {
+            current.name = name.value.trim()
+            send({ book, welcome })
+            if (!welcome) {
+                draw()
+                toast("Anzeigename gespeichert")
+            }
+        }, "primary")
+        function preview() {
+            const value = name.value.trim()
+            avatar.textContent = value.split(/\s+/).slice(0, 2).map(s => Array.from(s)[0]).join("").toUpperCase() || "?"
+            save.disabled = !value || (!welcome && value === current.name)
+        }
+        preview()
+        name.onkeydown = e => {
+            if (e.key === "Enter" && !e.isComposing) save.click()
+        }
+        if (welcome) {
+            name.focus()
+            name.select()
+        } else {
+            const appearance = card(panel)
+            el(appearance, "h2", "Darstellung")
+            const choices = el(appearance, "div", null, "theme-options")
+            const setTheme = dark => {
+                document.documentElement.classList.toggle("dark", dark)
+                for (const [i, option] of Array.from(choices.children).entries())
+                    option.setAttribute("aria-pressed", String(Boolean(i) === dark))
+            }
+            for (const dark of [false, true]) {
+                const option = btn(choices, "", () => {
+                    d.dark = dark
+                    setTheme(dark)
+                    send({ dark })
+                })
+                el(option, "span", null, dark ? "sample night" : "sample")
+                el(option, "span", dark ? "Dunkel" : "Hell")
+            }
+            setTheme(Boolean(d.dark))
+        }
+    }
+    function scheduleUsage() {
+        clearTimeout(refreshTimer)
+        if (tab !== "Nutzung" || document.hidden || loading || !panel.isConnected) return
+        if (Date.now() >= nextRefresh) refreshAccounts(Boolean(accounts))
+        else refreshTimer = setTimeout(scheduleUsage, nextRefresh - Date.now())
+    }
+    if (!welcome) document.addEventListener("visibilitychange", scheduleUsage)
     window.showAccounts = (values) => {
         loading = false
-        accounts = values
+        accounts = [...values, ...(accounts || []).filter(old => !values.some(a => a.provider === old.provider))]
+        nextRefresh = Date.now() + 5 * 60 * 1000
+        scheduleUsage()
         if (tab === "Nutzung") draw()
     }
-    function refreshAccounts() {
+    function refreshAccounts(claudeOnly = false) {
         if (loading) return
+        clearTimeout(refreshTimer)
         loading = true
-        send({ accounts: true })
+        send({ accounts: true, claudeOnly })
     }
     function usage() {
         if (!accounts) refreshAccounts()
-        const bar = row(root)
+        const bar = row(panel)
         bar.classList.add("spread")
         el(bar, "h2", "Nutzung & Limits")
         btn(bar, loading ? "Wird geladen …" : "Aktualisieren", () => {
@@ -957,7 +1053,7 @@ function settings() {
         for (const provider of ["Claude", "Codex"]) {
             const a = accounts?.find((item) => item.provider === provider)
             const claude = provider === "Claude"
-            const box = card(root)
+            const box = card(panel)
             box.className = claude ? "account claude" : "account codex"
             const heading = row(box)
             el(heading, "span", null, "provider-mark")
@@ -969,198 +1065,112 @@ function settings() {
             const limits = claude ? [300, 10080].map(minutes => windows.find(w => w.minutes === minutes) || { minutes }) : windows
             for (const w of limits) {
                 const meter = el(box, "div", null, "meter")
-                const line = row(meter)
-                line.classList.add("spread")
-                el(line, "span", w.minutes === 10080 ? "7 Tage" : !w.minutes ? "Limit" : w.minutes % 60 ? w.minutes + " Min." : w.minutes / 60 + " Stunden")
+                const ring = el(meter, "span", "–", "ring")
+                ring.setAttribute("aria-hidden", "true")
+                const detail = el(meter, "div")
+                const duration = w.minutes === 10080 ? "7 Tage" : !w.minutes ? "Limit" : w.minutes % 60 ? w.minutes + " Min." : w.minutes / 60 + " Stunden"
+                el(detail, "strong", duration)
+                if (w.blocked || w.percent >= 90) meter.classList.add("warning")
                 if (Number.isFinite(w.percent)) {
-                    el(line, "strong", w.blocked ? "Limit erreicht" : Math.round(w.percent) + " % genutzt")
-                    const track = el(meter, "progress")
+                    const value = Math.min(100, Math.max(0, w.percent))
+                    ring.textContent = Math.round(value) + "%"
+                    ring.style.setProperty("--usage", value + "%")
+                    const track = el(detail, "progress")
                     track.max = 100
-                    track.value = w.percent
-                    if (w.blocked || w.percent >= 90) track.className = "warning"
-                    track.setAttribute("aria-label", provider + " · " + line.firstChild.textContent)
-                } else el(line, "small", w.blocked ? "Limit erreicht" : !a ? "Wird geprüft …" : "Kein Messwert")
-                if (w.reset) el(meter, "small", "Zurücksetzung " + new Date(w.reset * 1000).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" }))
+                    track.value = value
+                    track.setAttribute("aria-label", provider + " · " + duration + " genutzt")
+                }
+                el(detail, "span", w.blocked ? "Limit erreicht" : Number.isFinite(w.percent) ? "genutzt" : !a ? "Wird geprüft …" : "Noch keine aktuellen Daten")
+                if (w.reset) el(detail, "small", "Reset am " + new Date(w.reset * 1000).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" }))
+                if (w.observed) el(detail, "small", "Stand " + new Date(w.observed * 1000).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }))
             }
             if (claude) {
-                if (a && !a.error && limits.some(w => !w.blocked && !Number.isFinite(w.percent)))
-                    el(box, "p", "Claude meldet nicht bei jeder Antwort beide Werte. Den aktuellen Stand findest du direkt bei Claude.")
+                if (a && !a.error) {
+                    if (limits.some(w => w.cached)) el(box, "p", "Live-Abfrage nicht verfügbar. Angezeigt wird der letzte gespeicherte Stand.")
+                    el(box, "small", "Automatische Aktualisierung alle 5 Minuten.")
+                }
                 if (a?.tokens != null) el(box, "small", a.tokens.toLocaleString("de-DE") + " Token seit dem Start von Agentix, inkl. Cache")
                 btn(box, "Bei Claude prüfen ↗", () => send({ openClaudeUsage: true }), "usage-link")
             } else if (a && !a.error && !windows.length) el(box, "p", "Codex hat noch keine Verbrauchsdaten gemeldet.")
         }
-        el(root, "small", "Die Konten gelten für alle lokalen Profile. Claude zeigt die zuletzt in Agentix gemeldeten Werte.")
     }
-    function saveBook() {
-        send({ book })
-    }
-    function draw() {
-        root.replaceChildren()
-        root.classList.add("settings")
-        let tabs = row(root)
-        tabs.classList.add("settings-tabs")
-        for (const name of ["Profil", "Integrationen", "Nutzung"])
-            btn(
-                tabs,
-                name,
-                () => {
-                    tab = name
-                    draw()
-                },
-                tab === name ? "on" : ""
-            )
-        if (tab === "Nutzung") return usage()
-        const c = card(root),
-            current = book.profiles[book.active]
-        c.className = "profile-card"
-        const line = row(c)
-        line.classList.add("profile-head")
-        el(line, "span", current.name.split(/\s+/).slice(0, 2).map(s => Array.from(s)[0]).join("").toUpperCase(), "avatar")
-        const info = el(line, "div", null, "identity")
-        el(info, "small", "Aktives Profil")
-        el(info, "strong", current.name)
-        select(
-            line,
-            book.profiles.map((p, i) => ({ label: p.name, value: i })),
-            book.active,
-            (v) => {
-                book.active = +v
-                saveBook()
-                draw()
-            }
-        ).setAttribute("aria-label", "Profil wechseln")
-        if (tab === "Profil") {
-            el(c, "h2", "Anzeigename")
-            const edit = row(c)
-            let name = field(edit, current.name, () => {})
-            name.setAttribute("aria-label", "Anzeigename")
-            name.maxLength = 60
-            btn(
-                edit,
-                "Speichern",
-                () => {
-                    if (!name.value.trim()) return
-                    current.name = name.value.trim()
-                    saveBook()
-                    draw()
-                    toast("Profil aktualisiert")
-                },
-                "primary"
-            )
-            if (book.profiles.length > 1)
-                btn(c, "Profil löschen", () => {
-                    let m = popup("Profil und seine Verknüpfungen löschen?")
-                    btn(m, "Löschen", () => {
-                        book.profiles.splice(book.active, 1)
-                        book.active = 0
-                        saveBook()
-                        draw()
-                    })
-                }, "danger")
-            const box = card(root)
-            el(box, "h2", "Neues Profil")
-            el(box, "p", "Trenne deine Verbindungen für verschiedene Projekte. Bestehende Canvases bleiben erhalten.")
-            const create = row(box)
-            let n = field(create, "", () => {})
-            n.setAttribute("aria-label", "Neuer Profilname")
-            n.maxLength = 60
-            n.placeholder = "z. B. Studio"
-            btn(create, "Profil anlegen", () => {
-                if (!n.value.trim() || book.profiles.length >= 20) return
-                book.active = book.profiles.push({ name: n.value.trim(), links: [] }) - 1
-                saveBook()
-                draw()
-            })
-            return
-        }
-        el(c, "h2", "Verbindungen")
-        if (!current.links.length) {
-            const empty = el(c, "div", null, "sources")
-            el(empty, "strong", "GitHub oder HTTPS · JSON")
-            el(empty, "p", "Verbinde eine öffentliche Datenquelle, um aktuelle Werte direkt auf deinem Canvas anzuzeigen.")
-        }
-        function form(index) {
-            let old = current.links[index],
-                m = popup(old ? "Verbindung bearbeiten" : "Neue Verbindung")
-            let type = select(
-                m,
-                ["HTTPS · JSON", "GitHub · Repository"],
-                old?.url.startsWith("https://api.github.com/repos/") ? "GitHub · Repository" : "HTTPS · JSON",
-                update
-            )
-            const input = (label, v) => {
-                el(m, "p", label)
-                let f = field(m, v, () => {})
-                f.style.width = "100%"
-                return f
-            }
-            let name = input("Name", old?.name || ""),
-                url = input("Öffentliche Quelle", old?.url || ""),
-                path = input("JSON-Pfad", old?.path || ""),
-                interval = input("Aktualisierung in Sekunden", old?.interval || 60)
-            function update() {
-                let gh = type.value.startsWith("GitHub")
-                url.placeholder = gh ? "owner/repository" : "https://example.org/data.json"
-                path.placeholder = gh ? "/stargazers_count" : "/data/value"
-                if (gh) {
-                    url.value = url.value.replace("https://api.github.com/repos/", "")
-                    if (!path.value) path.value = "/stargazers_count"
+    function integrations() {
+        const github = "https://api.github.com/repos/"
+        const metrics = [
+            { label: "Sterne", value: "/stargazers_count" },
+            { label: "Forks", value: "/forks_count" },
+            { label: "Offene Issues und Pull Requests", value: "/open_issues_count" },
+        ]
+        function edit(index, repo) {
+            const old = current.links[index]
+            panel.replaceChildren()
+            const c = card(panel)
+            el(c, "h2", repo ? "GitHub-Repository" : "JSON über HTTPS")
+            const url = field(el(c, "label", repo ? "Repository" : "Öffentliche URL"), repo ? old?.url.slice(github.length) : old?.url, () => {})
+            url.placeholder = repo ? "owner/repository" : "https://example.org/data.json"
+            const label = el(c, "label", repo ? "Kennzahl" : "JSON-Pfad")
+            const path = repo ? select(label, metrics, old?.path ?? metrics[0].value, () => {}) : field(label, old?.path, () => {})
+            if (!repo) path.placeholder = "/data/value"
+            const name = field(el(c, "label", repo ? "Name (optional)" : "Name"), old?.name, () => {})
+            name.maxLength = 80
+            if (repo) name.placeholder = "Repository und Kennzahl"
+            const interval = field(el(c, "label", "Aktualisierung in Sekunden"), old?.interval ?? (repo ? 300 : 60), () => {}, "number")
+            Object.assign(interval, { min: 15, max: 3600, required: true })
+            el(c, "p", "Nur öffentliche Daten ohne Zugangsdaten. Quelle und Wert werden Teil des Canvas.")
+            const actions = row(c)
+            btn(actions, "Speichern", () => {
+                const source = repo ? url.value.trim().replace(/^https:\/\/github\.com\//i, "").replace(/\/$/, "") : url.value.trim()
+                if (repo && !/^[\w-]+\/(?!\.{1,2}$)[\w.-]+$/.test(source)) return toast("Repository als owner/repository eingeben")
+                let u
+                try {
+                    u = new URL(repo ? github + source : source)
+                } catch {
+                    return toast("URL prüfen")
                 }
-            }
-            update()
-            el(m, "p", "Nur öffentliche Daten ohne Zugangsdaten. Die Quelle und der abgerufene Wert werden Teil des Canvas.")
-            btn(
-                m,
-                "Speichern",
-                () => {
-                    let u
-                    try {
-                        u = new URL((type.value.startsWith("GitHub") ? "https://api.github.com/repos/" : "") + url.value.trim())
-                    } catch {
-                        return toast("URL prüfen")
-                    }
-                    if (
-                        !name.value.trim() ||
-                        u.protocol !== "https:" ||
-                        u.username ||
-                        u.password ||
-                        u.search ||
-                        u.hash ||
-                        u.href.length > 2048 ||
-                        (path.value && !path.value.startsWith("/"))
-                    )
-                        return toast("Name, öffentliche HTTPS-URL ohne Parameter und JSON-Pfad prüfen")
-                    let item = {
-                        name: name.value.trim().slice(0, 80),
-                        path: path.value.slice(0, 256),
-                        url: u.href,
-                        interval: Math.min(3600, Math.max(15, Math.round(+interval.value || 60))),
-                    }
-                    if (index < 0) current.links.push(item)
-                    else current.links[index] = item
-                    saveBook()
-                    m.close()
-                    draw()
-                },
-                "primary"
-            )
+                if (u.protocol !== "https:" || u.username || u.password || /[?#]/.test(u.href) || u.href.length > 2048)
+                    return toast("Öffentliche HTTPS-URL ohne Parameter eingeben")
+                if (!repo && !name.value.trim()) return toast("Name eingeben")
+                if (path.value && !path.value.startsWith("/")) return toast("JSON-Pfad mit / beginnen")
+                if (!interval.reportValidity()) return
+                const item = {
+                    name: name.value.trim() || (source.split("/")[1] + " · " + path.selectedOptions[0].textContent).slice(0, 80),
+                    path: path.value,
+                    url: u.href,
+                    interval: +interval.value,
+                }
+                if (old) current.links[index] = item
+                else current.links.push(item)
+                send({ book })
+                draw()
+            }, "primary")
+            btn(actions, "Abbrechen", draw)
+            window.scrollTo(0, 0)
+            url.focus()
+        }
+        if (current.links.length < 40) {
+            const c = card(panel)
+            el(c, "h2", "Live-Daten verbinden")
+            el(c, "p", "Verfolge Sterne, Forks oder offene Issues auf deinem Canvas. Für andere Quellen kannst du einen JSON-Pfad angeben.")
+            const actions = row(c)
+            btn(actions, "+ GitHub", () => edit(-1, true), "primary")
+            btn(actions, "+ HTTPS · JSON", () => edit(-1, false))
         }
         current.links.forEach((v, i) => {
-            let item = card(c)
-            el(item, "small", v.url.startsWith("https://api.github.com/repos/") ? "GitHub" : "HTTPS · JSON")
-            el(item, "strong", v.name)
-            el(item, "p", v.url + " · " + v.path)
-            let actions = row(item)
-            btn(actions, "Auf Canvas verknüpfen", () => send({ connect: i }), "primary")
-            btn(actions, "Bearbeiten", () => form(i))
+            const item = card(panel)
+            const repo = v.url.startsWith(github) && metrics.some(m => m.value === v.path) && v.url.slice(github.length).split("/").length === 2
+            el(item, "small", (repo ? "GitHub" : "HTTPS · JSON") + " · alle " + v.interval + " s")
+            el(item, "h2", v.name)
+            el(item, "p", (repo ? v.url.slice(github.length) : v.url) + (v.path ? " · " + v.path : ""))
+            const actions = row(item)
+            btn(actions, "Auf Canvas", () => send({ connect: i }), "primary")
+            btn(actions, "Bearbeiten", () => edit(i, repo))
             btn(actions, "Entfernen", () => {
                 current.links.splice(i, 1)
-                saveBook()
+                send({ book })
                 draw()
-            })
+            }, "danger")
         })
-        if (current.links.length < 40) btn(c, "+ Integration", () => form(-1), "primary")
-        if (current.links.length) el(c, "p", "Starte den Datenabruf im verknüpften Canvas-Block.")
+        if (current.links.length) el(panel, "small", "Starte den Datenabruf im verknüpften Canvas-Block.")
     }
     draw()
 }

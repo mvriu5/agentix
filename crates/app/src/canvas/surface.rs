@@ -6,19 +6,22 @@ use crate::{
     layout::{COLUMN, Cell, Rect, arrange},
     ui,
 };
-use agentix_blocks::{BlockView, theme};
+use agentix_blocks::theme;
+use agentix_core::model::Kind;
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, Corners, DispatchPhase, Edges, Element,
     ElementId, Entity, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollEvent,
-    SharedString, Style, Window, div, point, prelude::*, px, quad, relative, size,
-    transparent_black,
+    Style, Window, div, point, prelude::*, px, quad, relative, size, transparent_black,
 };
 use std::time::Instant;
 
 const FADE: f32 = 0.35;
-/// Blocks just outside of the view are drawn too, so scrolling never shows a gap.
-const MARGIN: f32 = 80.;
+/// Keep shadows and spring overshoot at the edge, but avoid rasterizing hidden rows.
+const MARGIN: f32 = 24.;
+
+#[path = "cursors.rs"]
+mod cursors;
 
 pub struct Surface(pub Entity<CanvasView>);
 
@@ -26,9 +29,8 @@ pub struct Surface(pub Entity<CanvasView>);
 struct Item {
     panel: Option<super::inline::Panel>,
     id: String,
-    title: Option<SharedString>,
-    comments: Vec<String>,
-    view: Entity<BlockView>,
+    /// Fetch heavy content only when the block is measured or visible.
+    source: usize,
     revision: u64,
     /// 0 when it appears, 1 once it is fully there.
     age: f32,
@@ -37,8 +39,18 @@ struct Item {
     cell: Cell,
 }
 
+impl Measured {
+    fn matches(&self, index: usize, cell: Cell, revision: u64, panel_height: Option<f32>) -> bool {
+        self.index == index
+            && self.cell == cell
+            && self.revision == revision
+            && self.panel_height == panel_height
+    }
+}
+
 struct Painted {
     element: AnyElement,
+    lift: f32,
     /// Frame colour, if there is one.
     area: Bounds<Pixels>,
     /// Blocks that were moved may lie on others and need a background to stay readable.
@@ -55,26 +67,31 @@ pub struct Prepaint {
 }
 
 fn items(board: &Board, animate: bool, owner: &Entity<CanvasView>, cx: &App) -> Vec<Item> {
-    let blocks = board.canvas.blocks.iter().filter_map(|block| {
-        let slot = board.slots.get(&block.id)?;
-        let age = slot
-            .born
-            .filter(|_| animate)
-            .map_or(1., |born| (born.elapsed().as_secs_f32() / FADE).min(1.));
-        let panel = owner.read(cx).panel(owner.clone(), block, &slot.view, cx);
-        Some(Item {
-            panel,
-            id: block.id.clone(),
-            comments: block.comments.clone(),
-            title: block.title.clone().map(SharedString::from),
-            view: slot.view.clone(),
-            revision: slot.revision,
-            age: 1. - (1. - age).powi(3),
-            pinned: block.pin.is_some(),
-            selected: board.selected.contains(&block.id),
-            cell: Cell::of(block),
-        })
-    });
+    let blocks = board
+        .canvas
+        .blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(source, block)| {
+            let slot = board.slots.get(&block.id)?;
+            let age = slot
+                .born
+                .filter(|_| animate)
+                .map_or(1., |born| (born.elapsed().as_secs_f32() / FADE).min(1.));
+            let panel = matches!(block.kind, super::Kind::Tool | super::Kind::Iframe)
+                .then(|| owner.read(cx).panel(owner.clone(), block, &slot.view, cx))
+                .flatten();
+            Some(Item {
+                panel,
+                id: block.id.clone(),
+                source,
+                revision: slot.revision,
+                age: 1. - (1. - age).powi(3),
+                pinned: block.pin.is_some(),
+                selected: board.selected.contains(&block.id),
+                cell: Cell::of(block),
+            })
+        });
     blocks.collect()
 }
 
@@ -93,8 +110,80 @@ fn grip() -> AnyElement {
         .into_any_element()
 }
 
+/// At overview scale a grid cell or widget control is only a few pixels high.
+/// Preserve the measured footprint, but replace dense controls and animated
+/// scenes with a legible label until the pointer or selection reaches them.
+fn overview_label(kind: Kind, zoom: f32, engaged: bool) -> Option<&'static str> {
+    if zoom > 0.43 || engaged {
+        return None;
+    }
+    Some(match kind {
+        Kind::Text => "Text",
+        Kind::Grid => "Tabelle",
+        Kind::Form => "Formular",
+        Kind::Comparison => "Vergleich",
+        Kind::Kanban => "Kanban",
+        Kind::Timeline => "Zeitachse",
+        Kind::Calendar => "Kalender",
+        Kind::Map => "Karte",
+        Kind::Mindmap => "Mindmap",
+        Kind::Flowchart => "Ablauf",
+        Kind::Scene => "3D-Szene",
+        Kind::Simulation => "Simulation",
+        Kind::Widget => "Widget",
+        Kind::Tool => "Werkzeug",
+        _ => return None,
+    })
+}
+
+fn overview(
+    title: Option<String>,
+    label: &'static str,
+    rect: Rect,
+    zoom: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let w = px(rect.w * zoom);
+    let h = px(rect.h * zoom);
+    let heading = title.unwrap_or_else(|| label.to_owned());
+    let mut tile = div()
+        .w(w)
+        .h(h)
+        .overflow_hidden()
+        .rounded(px(6.))
+        .bg(theme::subtle())
+        .border_l_2()
+        .border_color(theme::accent())
+        .flex()
+        .flex_col()
+        .justify_center()
+        .px(px(7.))
+        .text_size(px(11.))
+        .line_height(px(15.))
+        .text_color(theme::muted())
+        .when(h > px(32.) && heading != label, |tile| {
+            tile.child(div().truncate().child(label))
+        })
+        .child(
+            div()
+                .truncate()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(theme::text())
+                .child(heading),
+        )
+        .into_any_element();
+    tile.layout_as_root(
+        size(AvailableSpace::Definite(w), AvailableSpace::Definite(h)),
+        window,
+        cx,
+    );
+    tile
+}
+
 /// Lays a block out at its width and returns it with its height in canvas pixels.
 fn measure(
+    owner: &Entity<CanvasView>,
     item: &Item,
     width: f32,
     zoom: f32,
@@ -102,11 +191,18 @@ fn measure(
     cx: &mut App,
 ) -> (AnyElement, f32) {
     let width = px(width * zoom);
+    let board = owner.read(cx).board.read(cx);
+    let block = &board.canvas.blocks[item.source];
+    let body = match &item.panel {
+        Some(p) => p.element(&item.id, zoom),
+        None => board.slots[&item.id].view.clone().into_any_element(),
+    };
     let mut element = div()
         .w(width)
         .opacity(item.age)
         .children(
-            item.title
+            block
+                .title
                 .clone()
                 .filter(|_| item.panel.is_none())
                 .map(|title| {
@@ -119,11 +215,8 @@ fn measure(
                         .child(title)
                 }),
         )
-        .child(match &item.panel {
-            Some(p) => p.element(&item.id, zoom),
-            None => item.view.clone().into_any_element(),
-        })
-        .children(item.comments.iter().map(|note| {
+        .child(body)
+        .children(block.comments.iter().map(|note| {
             div()
                 .mt(px(8. * zoom))
                 .border_l_2()
@@ -134,6 +227,11 @@ fn measure(
                 .child(note.clone())
         }))
         .into_any_element();
+    let slot = &board.slots[&item.id];
+    if item.panel.is_none() && slot.rendered_scale.replace(zoom) != zoom {
+        let view = slot.view.clone();
+        view.update(cx, |view, cx| view.set_scale(zoom, cx));
+    }
     let space = size(AvailableSpace::Definite(width), AvailableSpace::MinContent);
     let height = element.layout_as_root(space, window, cx).height;
     (element, f32::from(height) / zoom)
@@ -279,27 +377,49 @@ impl Element for Surface {
         let agents = board.working();
         let (busy, touched) = (board.busy(), board.touched.clone());
         let zoom = view.camera.zoom;
-        let cells: Vec<_> = items.iter().map(|item| item.cell).collect();
         let mut moving = items.iter().any(|item| item.age < 1.);
 
-        // Heights: known ones are enough to find out what is in view.
+        // Panning changes visibility, not placement. Avoid the obstacle search
+        // on every animation frame, even when there are many offscreen rows.
         let mut elements: Vec<Option<AnyElement>> = (0..items.len()).map(|_| None).collect();
-        let mut rects = arrange(&cells, |at, width| {
-            let item = &items[at];
-            let known = self
-                .0
-                .read(cx)
-                .heights
-                .get(&item.id)
-                .filter(|m| m.panel_height == item.panel.as_ref().map(|p| p.height))
-                .filter(|known| known.revision == item.revision && known.width == width);
-            if let Some(known) = known {
-                known.height
-            } else {
-                let (element, height) = measure(item, width, zoom, window, cx);
-                elements[at] = Some(element);
-                height
-            }
+        let cached: Option<Vec<Rect>> = if view.repack || view.heights.len() != items.len() {
+            None
+        } else {
+            items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| {
+                    let m = view.heights.get(&item.id)?;
+                    m.matches(
+                        index,
+                        item.cell,
+                        item.revision,
+                        item.panel.as_ref().map(|p| p.height),
+                    )
+                    .then_some(m.target)
+                })
+                .collect()
+        };
+        let repacked = cached.is_none();
+        let mut rects = cached.unwrap_or_else(|| {
+            let cells: Vec<_> = items.iter().map(|item| item.cell).collect();
+            arrange(&cells, |at, width| {
+                let item = &items[at];
+                let known = self
+                    .0
+                    .read(cx)
+                    .heights
+                    .get(&item.id)
+                    .filter(|m| m.panel_height == item.panel.as_ref().map(|p| p.height))
+                    .filter(|known| known.revision == item.revision && known.target.w == width);
+                if let Some(known) = known {
+                    known.target.h
+                } else {
+                    let (element, height) = measure(&self.0, item, width, zoom, window, cx);
+                    elements[at] = Some(element);
+                    height
+                }
+            })
         });
 
         // Move the view.
@@ -320,6 +440,11 @@ impl Element for Surface {
             if let Some(id) = &view.slide {
                 if let Some(at) = items.iter().position(|item| &item.id == id) {
                     view.camera.focus(rects[at], 78., 1.65);
+                }
+            } else if std::mem::take(&mut view.fit_layout) {
+                if let Some(area) = rects.iter().copied().reduce(|a, b| a.union(&b)) {
+                    view.follow = false;
+                    view.camera.focus(area, covered, 1.);
                 }
             } else if let Some(id) = view.choice.take() {
                 if let Some(at) = items.iter().position(|item| item.id == id) {
@@ -350,7 +475,22 @@ impl Element for Surface {
             let seconds = view
                 .frame
                 .map_or(0.016, |f| (now - f).as_secs_f32().min(0.05));
-            moving |= view.camera.step(seconds, animate);
+            if view.camera.zoom_pending() {
+                // Advance between frames so block sizes and origins always use
+                // the same scale, including while the pointer is moving.
+                moving = true;
+                let view = cx.entity();
+                cx.defer(move |cx| {
+                    view.update(cx, |v, cx| {
+                        if v.camera.zoom_pending() {
+                            v.camera.step_zoom(seconds, animate);
+                            v.zoomed(cx);
+                        }
+                    })
+                });
+            } else {
+                moving |= view.camera.step(seconds, animate);
+            }
             if view.camera.zoom != zoom {
                 let view = cx.entity();
                 cx.defer(move |cx| view.update(cx, |v, cx| v.zoomed(cx)));
@@ -360,6 +500,9 @@ impl Element for Surface {
                     .read(cx)
                     .viewport
                     .set(Some(view.camera.placement_space(covered)));
+            }
+            if !repacked && view.board.read(cx).frames.borrow().len() == items.len() {
+                return;
             }
             let mut frames = view.board.read(cx).frames.borrow_mut();
             frames.clear();
@@ -376,47 +519,98 @@ impl Element for Surface {
             }));
         });
 
-        // Draw what is in view. Its real height can differ a little at another zoom.
-        let visible = self.0.read(cx).camera.visible().grow(MARGIN / zoom);
-        for (at, item) in items.iter().enumerate() {
-            if elements[at].is_none() && rects[at].grow(FRAME).intersects(&visible) {
-                let rect = &mut rects[at];
-                let (element, height) = measure(item, rect.w, zoom, window, cx);
-                // Repack on the next frame with the corrected height.
-                moving |= (height - rect.h).abs() > 0.5;
-                rect.h = height;
-                elements[at] = Some(element);
-            }
-        }
-
         // Blocks glide to a new place instead of jumping there.
-        self.0.update(cx, |view, _| {
+        self.0.update(cx, |view, cx| {
             let seconds = view
                 .frame
                 .map_or(0.016, |f| (now - f).as_secs_f32().min(0.05));
-            let t = 1. - (-seconds * 18.).exp();
-            let mut shown = std::mem::take(&mut view.shown);
-            view.heights.clear();
-            for (item, rect) in items.iter().zip(&mut rects) {
-                if let Some(&(x, y)) = shown.get(&item.id)
-                    && animate
-                    && !view.held(&item.id)
-                    && ((x - rect.x).abs() > 0.5 || (y - rect.y).abs() > 0.5)
-                {
-                    rect.x = x + (rect.x - x) * t;
-                    rect.y = y + (rect.y - y) * t;
-                    moving = true;
+            if repacked {
+                let slots = &view.board.read(cx).slots;
+                view.heights.retain(|id, _| slots.contains_key(id));
+            }
+            for (index, (item, rect)) in items.iter().zip(&mut rects).enumerate() {
+                let target = *rect;
+                let known = view.heights.get(&item.id);
+                let mut motion =
+                    known.map_or_else(|| super::navigation::BlockMotion::new(target), |m| m.motion);
+                moving |= motion.step(rect, seconds, animate, view.held(&item.id));
+                if !repacked && known.is_some_and(|m| m.motion == motion) {
+                    continue;
                 }
-                view.shown.insert(item.id.clone(), (rect.x, rect.y));
                 let measured = Measured {
+                    index,
+                    cell: item.cell,
                     panel_height: item.panel.as_ref().map(|p| p.height),
                     revision: item.revision,
-                    width: rect.w,
-                    height: rect.h,
+                    target,
+                    motion,
                 };
-                view.heights.insert(item.id.clone(), measured);
+                if let Some(m) = view.heights.get_mut(&item.id) {
+                    *m = measured;
+                } else {
+                    view.heights.insert(item.id.clone(), measured);
+                }
             }
-            shown.clear();
+        });
+
+        // Cull at the interpolated position. A block crossing the viewport must
+        // stay visible even when its destination is already offscreen.
+        let visible = self.0.read(cx).camera.visible().grow(MARGIN / zoom);
+        let mut repack = false;
+        let mut simplified = vec![false; items.len()];
+        for (at, item) in items.iter().enumerate() {
+            let rect = &mut rects[at];
+            let view = self.0.read(cx);
+            if !rect.grow(FRAME).intersects(&visible)
+                || view.slide.as_ref().is_some_and(|id| id != &item.id)
+            {
+                elements[at] = None;
+                continue;
+            }
+            let block = &view.board.read(cx).canvas.blocks[item.source];
+            if let Some(label) = overview_label(
+                block.kind,
+                zoom,
+                item.selected
+                    || block.streaming
+                    || (block.kind == Kind::Text && (zoom > 0.35 || rect.h * zoom < 16.))
+                    || view.slide.is_some()
+                    || view.hovered.as_ref() == Some(&item.id)
+                    || view.held(&item.id)
+                    || view.editors.contains_key(&item.id),
+            ) {
+                simplified[at] = true;
+                let heading = block.title.clone().or_else(|| {
+                    (block.kind == Kind::Text).then(|| {
+                        block
+                            .body
+                            .trim_start()
+                            .lines()
+                            .next()
+                            .unwrap_or_default()
+                            .trim_start_matches('#')
+                            .trim()
+                            .chars()
+                            .take(80)
+                            .collect::<String>()
+                    })
+                });
+                elements[at] = Some(overview(heading, label, *rect, zoom, window, cx));
+            } else if elements[at].is_none() {
+                let (element, height) = measure(&self.0, item, rect.w, zoom, window, cx);
+                if height != rect.h {
+                    repack = true;
+                    moving |= (height - rect.h).abs() > 0.5;
+                    rect.h = height;
+                    self.0.update(cx, |view, _| {
+                        view.heights.get_mut(&item.id).unwrap().target.h = height;
+                    });
+                }
+                elements[at] = Some(element);
+            }
+        }
+        self.0.update(cx, |view, _| {
+            view.repack = repack;
             view.frame = moving.then_some(now);
         });
         if moving && self.0.read(cx).map_open {
@@ -428,42 +622,55 @@ impl Element for Surface {
         }
 
         // Pinned blocks lie on top of the flow, the ones in hand on top of everything.
-        let view = self.0.read(cx);
-        let mut order: Vec<_> = (0..items.len())
-            .filter(|&i| view.slide.as_ref().is_none_or(|id| id == &items[i].id))
-            .collect();
-        order.sort_by_key(|&at| (view.held(&items[at].id), items[at].pinned));
-        let painted: Vec<_> = order
-            .iter()
-            .map(|&at| (items[at].id.clone(), rects[at]))
-            .collect();
-        self.0.update(cx, |view, _| view.rects = painted);
+        let order = self.0.update(cx, |view, _| {
+            let temporary = view.slide.is_some()
+                || matches!(
+                    view.gesture,
+                    super::Gesture::Move { .. } | super::Gesture::Resize { .. }
+                );
+            if repacked || temporary {
+                view.paint_order = None;
+            }
+            if let Some(order) = &view.paint_order {
+                for ((_, painted), &index) in view.rects.iter_mut().zip(order.iter()) {
+                    *painted = rects[index];
+                }
+                return order.clone();
+            }
+            let mut order: Vec<_> = (0..items.len())
+                .filter(|&i| view.slide.as_ref().is_none_or(|id| id == &items[i].id))
+                .collect();
+            order.sort_by_key(|&at| (view.held(&items[at].id), items[at].pinned));
+            view.rects = order
+                .iter()
+                .map(|&at| (items[at].id.clone(), rects[at]))
+                .collect();
+            let order = std::rc::Rc::<[usize]>::from(order);
+            if !temporary {
+                view.paint_order = Some(order.clone());
+            }
+            order
+        });
 
         let mut editor_frames: Vec<super::inline::EditorFrame> = vec![];
         let (blocks, toolbar, grip) =
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 let mut blocks = vec![];
-                for &at in &order {
+                for &at in order.iter() {
                     let (item, rect) = (&items[at], &rects[at]);
                     let Some(mut element) = elements[at].take() else {
                         continue;
                     };
-                    if !rect.grow(FRAME).intersects(&visible) {
-                        continue;
-                    }
                     let view = self.0.read(cx);
                     let rise = point(px(0.), px(10. * (1. - item.age)));
                     let origin = window.pixel_snap_point(view.origin(rect) + rise);
                     let color = if view.slide.is_some() {
                         None
-                    } else if let Some((lane, _, _)) =
-                        agents.iter().find(|(_, id, _)| id == &item.id)
+                    } else if let Some(agent) = agents
+                        .iter()
+                        .find(|agent| agent.focus.as_ref() == Some(&item.id))
                     {
-                        Some(if *lane == 0 {
-                            theme::accent()
-                        } else {
-                            theme::good()
-                        })
+                        Some(crate::composer::activity::tint(agent))
                     } else if item.selected || view.board.read(cx).highlighted.contains(&item.id) {
                         Some(theme::accent())
                     } else if view.hovered.as_ref() == Some(&item.id) {
@@ -472,7 +679,8 @@ impl Element for Surface {
                         None
                     };
                     let area = Bounds::new(origin, size(px(rect.w * zoom), px(rect.h * zoom)));
-                    let moved = items[at].pinned || self.0.read(cx).held(&items[at].id);
+                    let lift = view.heights[&item.id].motion.lift;
+                    let moved = item.pinned || lift > 0.;
                     let fill = if moved || linked {
                         theme::surface()
                     } else {
@@ -482,7 +690,7 @@ impl Element for Surface {
                     for frame in &mut editor_frames {
                         frame.exclude(area);
                     }
-                    if let Some(p) = &item.panel {
+                    if let Some(p) = item.panel.as_ref().filter(|_| !simplified[at]) {
                         let start = origin + point(px(0.), px(super::inline::HEADER * zoom));
                         let region =
                             Bounds::new(start, size(px(rect.w * zoom), px(p.height * zoom)));
@@ -492,7 +700,8 @@ impl Element for Surface {
                     element.prepaint_at(origin, window, cx);
                     blocks.push(Painted {
                         element,
-                        area: area.dilate(px(FRAME * zoom)),
+                        lift,
+                        area: area.dilate(px(FRAME * zoom + 4. * lift)),
                         fill,
                         border: color.unwrap_or(transparent_black()),
                     });
@@ -536,74 +745,7 @@ impl Element for Surface {
                 (blocks, toolbar, grip)
             });
         CanvasView::layout_editors(&self.0, editor_frames, window, cx);
-        let mut pointers = vec![];
-        for lane in 0..2 {
-            let agent = agents.iter().find(|(i, _, _)| *i == lane);
-            let Some((_, id, status)) = agent else {
-                self.0.update(cx, |v, _| v.cursors[lane] = None);
-                continue;
-            };
-            let view = self.0.read(cx);
-            let Some(rect) = view.rect(id) else { continue };
-            if view.slide.is_some() || !rect.intersects(&visible) {
-                continue;
-            }
-            let origin = view.origin(&rect);
-            let x = (origin.x + px(rect.w * zoom - 165.))
-                .min(bounds.right() - px(180.))
-                .max(bounds.left());
-            let y = (origin.y - px(19.)).max(bounds.top() + px(6.));
-            let target = point(x, y);
-            let at = self.0.update(cx, |v, _| {
-                let mut pos = target;
-                if animate && let Some((old, last)) = v.cursors[lane] {
-                    let t = 1. - (-14. * now.duration_since(last).as_secs_f32()).exp();
-                    pos = old + (target - old) * t;
-                }
-                v.cursors[lane] = Some((pos, now));
-                pos
-            });
-            let tint = if lane == 0 {
-                theme::accent()
-            } else {
-                theme::good()
-            };
-            let wave = if animate {
-                window.request_animation_frame();
-                (now.duration_since(self.0.read(cx).agent_start)
-                    .as_secs_f32()
-                    * 3.)
-                    .sin()
-            } else {
-                0.
-            };
-            let mut cursor = div()
-                .flex()
-                .gap(px(2.))
-                .items_start()
-                .child(ui::icon("agent-pointer", 19., tint))
-                .child(
-                    div()
-                        .mt(px(8.))
-                        .max_w(px(152.))
-                        .rounded(px(9.))
-                        .px(px(9.))
-                        .py(px(4.))
-                        .bg(tint)
-                        .text_color(gpui::white())
-                        .text_size(px(11.))
-                        .truncate()
-                        .child(status.clone()),
-                )
-                .into_any_element();
-            cursor.prepaint_as_root(
-                at + point(px(3. * wave), px(wave * 2.)),
-                size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
-                window,
-                cx,
-            );
-            pointers.push(cursor);
-        }
+        let pointers = cursors::prepare(&self.0, &agents, bounds, now, window, cx);
         Prepaint {
             pointers,
             hitbox,
@@ -639,14 +781,26 @@ impl Element for Surface {
                 super::connections::paint(self.0.read(cx), window, cx);
             }
             for block in &mut prepaint.blocks {
-                window.paint_quad(quad(
-                    block.area,
-                    Corners::all(px(10.)),
-                    block.fill,
-                    Edges::all(px(1.)),
-                    block.border,
-                    Default::default(),
-                ));
+                if block.lift > 0. {
+                    let lift = block.lift;
+                    let shadow = gpui::BoxShadow::new(
+                        px(0.),
+                        px(8. * lift),
+                        gpui::hsla(0.61, 0.4, 0.09, 0.18 * lift),
+                    )
+                    .blur_radius(px(24. * lift));
+                    window.paint_drop_shadows(block.area, Corners::all(px(10.)), &[shadow]);
+                }
+                if block.fill.a > 0. || block.border.a > 0. {
+                    window.paint_quad(quad(
+                        block.area,
+                        Corners::all(px(10.)),
+                        block.fill,
+                        Edges::all(px(1.)),
+                        block.border,
+                        Default::default(),
+                    ));
+                }
                 block.element.paint(window, cx);
             }
             self.0.read(cx).paint_visual(window, cx);
@@ -697,5 +851,45 @@ impl Surface {
                 view.update(cx, |view, cx| view.scroll(e, cx));
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agentix_core::model::{Block, Pin};
+
+    #[test]
+    fn dense_overviews_restore_detail_on_interaction_or_zoom() {
+        for kind in [Kind::Grid, Kind::Scene, Kind::Tool, Kind::Widget] {
+            assert!(overview_label(kind, 0.35, false).is_some());
+            assert!(overview_label(kind, 0.35, true).is_none());
+            assert!(overview_label(kind, 0.5, false).is_none());
+        }
+        assert!(overview_label(Kind::Image, 0.25, false).is_none());
+    }
+
+    #[test]
+    fn packed_layout_depends_on_order_content_and_geometry_but_not_animation() {
+        let mut block = Block::default();
+        let cell = Cell::of(&block);
+        let cached = Measured {
+            cell,
+            index: 1,
+            revision: 3,
+            panel_height: None,
+            target: Rect::default(),
+            motion: super::super::navigation::BlockMotion::new(Rect::default()),
+        };
+        assert!(cached.matches(1, cell, 3, None));
+        assert!(!cached.matches(0, cell, 3, None));
+        assert!(!cached.matches(1, cell, 4, None));
+        assert!(!cached.matches(1, cell, 3, Some(360.)));
+        block.pin = Some(Pin {
+            x: 25.,
+            y: 0.,
+            w: None,
+        });
+        assert!(!cached.matches(1, Cell::of(&block), 3, None));
     }
 }

@@ -6,7 +6,7 @@ use crate::{
     input::{self, Input, InputEvent},
     menus::Menu,
     prefs::Prefs,
-    store::{Placement, Store},
+    store::{Entry, Placement, Store},
     titlebar,
 };
 use agentix_blocks::theme;
@@ -241,6 +241,8 @@ impl Shell {
 
     /// Shows another canvas. The current one keeps working if its agent still writes.
     pub fn open(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        // Dropping the previous task prevents a slow read from winning a later click.
+        self.sidebar.opening = None;
         self.tools = false;
         #[cfg(windows)]
         {
@@ -252,22 +254,41 @@ impl Shell {
         if id.as_ref() == Some(&self.board.read(cx).id) {
             return cx.notify();
         }
+        let store = self.prefs.read(cx).store.clone();
+        let Some(id) = id else {
+            let board = cx.new(|cx| Board::new(store.new_id(), None, self.prefs.clone(), cx));
+            return self.switch_board(board, window, cx);
+        };
+        if let Some(at) = self.background.iter().position(|b| b.read(cx).id == id) {
+            let board = self.background.remove(at);
+            return self.switch_board(board, window, cx);
+        }
+        let key = id.clone();
+        let load = cx.background_spawn(async move { store.load(&key) });
+        let row = id.clone();
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let document = load.await;
+            let _ = this.update_in(cx, |shell, window, cx| {
+                shell.sidebar.opening = None;
+                let Some(document) = document else {
+                    shell.list_canvases(Some("Canvas konnte nicht geladen werden.".into()), cx);
+                    return;
+                };
+                let board = cx.new(|cx| Board::new(id, Some(document), shell.prefs.clone(), cx));
+                shell.switch_board(board, window, cx);
+            });
+        });
+        self.sidebar.opening = Some((row, task));
+        cx.notify();
+    }
+
+    fn switch_board(&mut self, board: Entity<Board>, window: &mut Window, cx: &mut Context<Self>) {
         self.remember_view(cx);
-        let running = id.as_ref().and_then(|id| {
-            let at = self.background.iter().position(|b| b.read(cx).id == *id)?;
-            Some(self.background.remove(at))
-        });
-        let board = running.unwrap_or_else(|| {
-            let store = self.prefs.read(cx).store.clone();
-            let document = id.as_ref().and_then(|id| store.load(id));
-            let id = id
-                .filter(|_| document.is_some())
-                .unwrap_or_else(|| store.new_id());
-            cx.new(|cx| Board::new(id, document, self.prefs.clone(), cx))
-        });
         let before = std::mem::replace(&mut self.board, board);
         before.update(cx, |board, cx| {
-            board.flush();
+            if !board.busy() {
+                board.flush();
+            }
             board.deselect(cx);
         });
         if before.read(cx).busy() {
@@ -306,7 +327,25 @@ impl Shell {
             }
             busy
         });
+        if self.sidebar.open {
+            self.refresh_canvases(cx);
+        }
         cx.notify();
+    }
+
+    pub(crate) fn order_canvases(&self, entries: &mut [Entry], cx: &App) {
+        let order = &self.prefs.read(cx).settings.canvas_order;
+        if !order.is_empty() {
+            let positions: std::collections::HashMap<_, _> =
+                order.iter().enumerate().map(|(i, id)| (id, i)).collect();
+            // Unsorted new canvases stay above the manual order, newest first.
+            entries.sort_by_key(|e| positions.get(&e.id).copied());
+        }
+    }
+
+    pub fn save_canvas_order(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        self.prefs
+            .update(cx, |p, cx| p.change(cx, |s| s.canvas_order = ids));
     }
 
     /// A canvas is being deleted: close it if it is open.
@@ -325,6 +364,7 @@ impl Shell {
         self.prefs.update(cx, |p, cx| {
             p.change(cx, |s| {
                 s.views.remove(id);
+                s.canvas_order.retain(|entry| entry != id);
             })
         });
     }
@@ -346,7 +386,7 @@ impl Shell {
         }
         if self.menu.is_open() {
             self.close_menu(window, cx);
-        } else {
+        } else if !self.cancel_canvas_row(window, cx) {
             self.board.update(cx, Board::deselect);
         }
     }
@@ -532,6 +572,23 @@ impl Render for Shell {
                             .h_full()
                             // Typing or an open menu must not redraw all blocks.
                             .child(canvas.cached(StyleRefinement::default().size_full()))
+                            // Fade a veil, not the cached view. Changing parent opacity
+                            // would invalidate all block paint on every transition frame.
+                            .when(!cx.reduce_motion(), |d| {
+                                use gpui::AnimationExt;
+                                let fade =
+                                    gpui::Animation::new(std::time::Duration::from_millis(190))
+                                        .with_easing(gpui::ease_out_quint());
+                                d.child(div().absolute().inset_0().with_animation(
+                                    ("canvas-switch", self.canvas.entity_id()),
+                                    fade,
+                                    |veil, t| {
+                                        veil.when(t < 1., |d| {
+                                            d.bg(theme::surface().opacity(1. - t))
+                                        })
+                                    },
+                                ))
+                            })
                             // Blocks fade out at the title bar and below the composer.
                             .child(fade(180., 16.).top_0())
                             .child(fade(0., 72.).bottom_0())

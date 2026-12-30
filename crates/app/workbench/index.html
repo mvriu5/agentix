@@ -4,7 +4,7 @@
         <meta charset="utf-8" />
         <meta
             http-equiv="Content-Security-Policy"
-            content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' blob: data: https:; media-src 'self' blob:; worker-src 'self' blob:; connect-src 'self' blob: data:; frame-src 'self' blob:; base-uri 'none'; form-action 'none'"
+            content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; font-src 'self'; img-src 'self' blob: data: https:; media-src 'self' blob:; worker-src 'self' blob:; connect-src 'self' blob: data:; frame-src 'self' blob:; base-uri 'none'; form-action 'none'"
         />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <title>Agentix</title>
@@ -484,112 +484,214 @@
             body.inline .split {
                 grid-template-columns: repeat(auto-fit, minmax(min(290px, 100%), 1fr));
             }
+            @font-face { font-family: Geist; src: url(/Geist400.ttf); font-weight: 400; font-display: swap }
+            @font-face { font-family: Geist; src: url(/Geist600.ttf); font-weight: 600 700; font-display: swap }
+            body:has(#root.settings) { background: white }
             #root.settings {
-                --blue: #335cd5;
-                max-width: 760px;
-                padding: clamp(14px, 4vw, 32px);
-                font: 14px/1.5 "Segoe UI", system-ui, sans-serif;
-                color: #17243b;
+                --blue: #226bc1;
+                --line: #e7e8ea;
+                max-width: 520px;
+                padding: 0 clamp(10px, 4vw, 18px) 20px;
+                font: 13px/1.5 Geist, "Segoe UI", system-ui, sans-serif;
+                color: #111827;
                 font-variant-numeric: tabular-nums;
             }
             .settings .settings-tabs {
+                position: sticky;
+                top: 0;
+                z-index: 1;
                 display: grid;
-                grid-template-columns: 1fr 1.35fr 1fr;
-                padding: 4px;
-                background: #e9edf4;
-                border-radius: 13px;
-                margin-bottom: 24px;
-                gap: 3px;
+                grid-template-columns: repeat(3, minmax(0, 1fr));
+                gap: 0;
+                background: white;
+                border-bottom: 1px solid var(--line);
+                margin-bottom: 16px;
             }
-            .settings button, .settings select { font-size: 13px; font-weight: 600 }
+            .settings .settings-tabs::after {
+                content: "";
+                position: absolute;
+                bottom: -1px;
+                width: calc(100% / 3);
+                height: 2px;
+                border-radius: 2px;
+                background: #2a78d6;
+                transform: translateX(calc(var(--index) * 100%));
+                transition: transform .24s cubic-bezier(.2,.8,.2,1);
+            }
+            .settings button, .settings select, .settings input {
+                font-family: inherit;
+                font-size: 13px;
+                padding: 7px 10px;
+                border-radius: 8px;
+            }
+            .settings button { font-weight: 600 }
             .settings .settings-tabs button {
-                color: #516077;
-                padding: 9px 2px;
+                font-size: clamp(11px, 3.2vw, 13px);
+                padding: 13px 0;
+                color: #616977;
                 background: transparent;
                 border: 0;
             }
-            .settings .settings-tabs button:hover { color: #183cb1 }
-            .settings .settings-tabs button.on {
-                background: white;
-                box-shadow: 0 2px 6px #17243b14, 0 1px 2px #17243b0c;
-                color: #254ebf;
-            }
+            .settings .settings-tabs button:is(:hover, [aria-pressed=true]) { color: var(--blue) }
+            .settings button:disabled { opacity: .55; cursor: default }
+            .settings .primary:hover:enabled { background: #1959a3 }
+            .settings .danger { color: #b13143; border-color: transparent }
+            .settings .danger:hover { background: #fff3f3 }
             .settings section {
-                padding: clamp(16px, 3.5vw, 25px);
-                box-shadow: 0 4px 14px #25375905;
-                border-color: #e2e7ef;
+                padding: clamp(12px, 3.5vw, 18px);
+                border-radius: 13px;
+                margin-bottom: 12px;
+                box-shadow: 0 2px 6px #11182705;
             }
-            .settings h2 { font-size: 17px; letter-spacing: -.35px; margin-bottom: 10px }
+            .settings > div:only-child { padding-top: 16px }
+            .settings h2 { font-size: 16px; letter-spacing: -.3px; margin-bottom: 6px }
             .settings .spread h2, .settings .row:last-child, .settings p:last-child { margin-bottom: 0 }
-            .settings p { color: #596980; font-size: 13px; line-height: 1.6 }
-            .settings input { flex: 1 1 155px; background: #fafbfe }
-            .settings .danger { color: #b13143; border: 0; padding: 5px 0 }
-            .settings .primary:hover { background: #2247b4 }
-            .settings .profile-head {
-                padding: 22px;
-                margin: -1px -1px 22px;
-                border-radius: 14px;
-                gap: 14px;
-                background: radial-gradient(ellipse at 95% 0%, #dcdfff, transparent 65%), linear-gradient(110deg,#edf4ff,#f4f6ff);
+            .settings p, .settings small { color: #606a79 }
+            .settings label { display: block; color: #394351; font-weight: 600; margin-bottom: 14px }
+            .settings input, .settings select {
+                display: block;
+                width: 100%;
+                margin-top: 5px;
+                font-weight: 400;
+                color: #111827;
+                background: #fafbfc;
             }
-            .settings .profile-head select { max-width: 40%; border-color: #d7dff0 }
+            .settings .row > small { flex: 1 1 120px }
+            .settings .profile-head { gap: 12px; margin-bottom: 18px }
             .settings .avatar, .settings .provider-mark {
-                width: 46px; height: 46px;
-                border-radius: 15px;
+                width: 38px; height: 38px;
+                border-radius: 50%;
                 display: grid;
                 place-items: center;
-                font-size: 17px;
-                font-weight: 650;
-                color: white;
-                background: linear-gradient(135deg,#4082e7,#5949cf);
+                font-size: 14px;
+                font-weight: 600;
+                color: var(--blue);
+                background: #eaf3ff;
             }
             .settings .identity { flex: 1 1 94px }
-            .settings .identity strong { display: block; font-size: 17px; letter-spacing: -.35px }
-            .settings .identity small { display: block; color: #58667c }
-            .settings .sources, .settings section section {
-                border-radius: 12px;
-                border: 1px solid #e1e7f1;
-                background: #f8faff;
-                padding: 17px;
-                margin-bottom: 16px;
-            }
-            .settings .sources strong, .settings section section strong { display:block; margin-bottom: 5px }
-            .settings .account { --brand: #285cd4; --tint: #eaf1ff; --mark: url(/codex.svg) }
-            .settings .claude { --brand: #bd522c; --tint: #fff0e8; --mark: url(/claude.svg) }
-            .settings .provider-mark { background: var(--tint) }
+            .settings .identity strong { display: block; font-size: 15px; letter-spacing: -.25px }
+            .settings .identity small { display: block }
+            .settings .account { --brand: #226bc1; --tint: #eaf3ff; --mark: url(/codex.svg) }
+            .settings .claude { --brand: #b74c27; --tint: #fff0e8; --mark: url(/claude.svg) }
+            .settings .provider-mark { background: var(--tint); border-radius: 11px }
             .settings .provider-mark::after {
                 content: "";
-                width: 27px; height: 27px;
+                width: 23px; height: 23px;
                 mask: var(--mark) center / contain no-repeat;
                 background: var(--brand);
             }
-            .settings .account > .row { gap: 12px; margin-bottom: 18px }
             .settings .plan {
                 color: var(--brand);
                 background: var(--tint);
                 border-radius: 20px;
-                padding: 4px 11px;
+                padding: 3px 9px;
                 font-size: 12px;
-                font-weight: 650;
+                font-weight: 600;
                 text-transform: capitalize;
             }
-            .settings .meter { border-top: 1px solid #edf0f5; padding: 13px 0 }
-            .settings .meter:last-child { padding-bottom: 0 }
-            .settings .meter .row { margin-bottom: 6px; font-size: 13px; font-weight: 550 }
-            .settings .meter strong { color: var(--brand) }
-            .settings progress { height: 8px; margin: 9px 0 5px }
-            .settings progress::-webkit-progress-value { background: var(--brand) }
-            .settings progress.warning::-webkit-progress-value { background: #cb3543 }
-            .settings .usage-link { display:block; margin-top: 12px; background: var(--tint); color: var(--brand); border: 0 }
-            .settings .usage-link:hover { filter: brightness(.96) }
-            .settings dialog { width: min(440px, 94vw); max-height: 92vh; padding: 22px }
-            .settings dialog p { margin: 12px 0 4px }
-            .settings dialog .primary { margin-top: 15px }
-            @media (max-width: 460px) {
-                .settings .profile-head { padding: 14px; gap: 9px }
-                .settings .profile-head select { width: 100%; max-width: 100% }
-                .settings .settings-tabs button { font-size: 12px }
+            .settings .meter {
+                display: flex;
+                gap: 12px;
+                align-items: center;
+                border-top: 1px solid #eef0f3;
+                padding: 11px 0;
             }
+            .settings .meter:last-child { padding-bottom: 0 }
+            .settings .meter strong { margin-right: 6px }
+            .settings .meter small { display: block; margin-top: 2px }
+            .settings .meter div > span { color: var(--brand); font-size: 12px }
+            .settings .warning { --brand: #c2352b }
+            .settings progress { position: absolute; width: 1px; height: 1px; clip-path: inset(50%) }
+            @property --usage {
+                syntax: "<percentage>";
+                inherits: false;
+                initial-value: 0%;
+            }
+            .settings .ring {
+                flex: 0 0 56px;
+                aspect-ratio: 1;
+                display: grid;
+                place-items: center;
+                position: relative;
+                font-size: 13px;
+                font-weight: 650;
+                letter-spacing: -.3px;
+            }
+            .settings .ring::before {
+                content: "";
+                position: absolute;
+                inset: 0;
+                border-radius: 50%;
+                background: conic-gradient(var(--brand) var(--usage, 0%), var(--line) 0);
+                mask: radial-gradient(transparent 54%, black 57%), repeating-conic-gradient(black 0 10deg, transparent 10deg 12deg);
+                mask-composite: intersect;
+                --usage: inherit;
+            }
+            .settings .usage-link { display:block; margin-top: 10px; background: var(--tint); color: var(--brand); border: 0 }
+            .settings .usage-link:hover { filter: brightness(.96) }
+            @media (prefers-reduced-motion: no-preference) {
+                .settings section { animation: settings-in .18s ease-out }
+                @keyframes settings-in { from { opacity: 0; transform: translateY(5px) } }
+                .settings button { transition: background-color .15s, color .15s, transform .15s }
+                .settings button:active:enabled { transform: scale(.97) }
+                .settings .ring { animation: fill-ring .65s cubic-bezier(.2,.75,.35,1) }
+                @keyframes fill-ring { from { --usage: 0% } }
+            }
+            @media (prefers-reduced-motion: reduce) {
+                .settings *, .settings .settings-tabs::after { transition: none }
+            }
+            .theme-options { display: grid; grid-template-columns: 1fr 1fr; gap: 12px }
+            .theme-options button { display: grid; gap: 6px; padding: 5px 5px 8px; background: transparent }
+            .theme-options button[aria-pressed=true] {
+                color: var(--blue);
+                border-color: var(--blue);
+                box-shadow: 0 0 0 1px var(--blue);
+            }
+            .sample {
+                height: 66px;
+                border-radius: 5px;
+                background: linear-gradient(90deg, #e1e6ef 24%, #f3f5f8 24%);
+                position: relative;
+            }
+            .sample.night { background: linear-gradient(90deg, #14171d 24%, #20252e 24%) }
+            .sample::before, .sample::after {
+                content: "";
+                position: absolute;
+                background: #fff;
+                box-shadow: 0 1px 5px #0001;
+                inset: 14% 10% 47% 34%;
+                border-radius: 4px;
+            }
+            .sample::after { inset: 61% 24% 14% 34%; background: #a4caff }
+            .night::before { background: #3a4454 }
+            .night::after { background: #5282bd }
+            html.dark { color-scheme: dark; background: #14171d }
+            .dark body, .dark #root.settings {
+                color: #edf1f7;
+                --blue: #80baff;
+                --line: #333b48;
+                scrollbar-color: #475364 transparent;
+            }
+            .dark body, .dark body.inline, .dark body:has(#root.settings), .dark .settings-tabs {
+                background: #14171d;
+            }
+            .dark :is(section,.card,dialog,button,select,input,textarea,.sheet input,.drawing) {
+                background-color: #20252e;
+                color: #edf1f7;
+            }
+            .dark :is(input,textarea,select,.settings input,.settings select) { background: #181c24; color: #edf1f7 }
+            .dark :is(label,small,.muted,.settings label,.settings p,.settings small,.settings-tabs button,.sheet th,dialog p) { color: #a9b5c7 }
+            .dark :is(th,.sheet th,tr:hover td,button:hover,button.on,.settings .avatar,body.inline .sheet input:focus,.sheet th.current) { background: #29374a }
+            .dark button.primary { background: #286bc2; color: white }
+            .dark .settings .danger { color: #ff8c82 }
+            .dark .settings .danger:hover { background: #452b30 }
+            .dark .settings .settings-tabs button { background: transparent }
+            .dark .settings .usage-link { color: var(--brand); background: var(--tint) }
+            .dark .settings .account { --brand: #80b0ff; --tint: #233750 }
+            .dark .settings .claude { --brand: #ff9976; --tint: #432d26 }
+            .dark .settings .meter { border-color: var(--line) }
+            .dark .settings .warning { --brand: #ff8c82 }
+            .dark #notice { background: #e7ecf4; color: #14171d }
         </style>
     </head>
     <body>

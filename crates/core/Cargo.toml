@@ -10,6 +10,7 @@ serde.workspace = true
 # Keeps the order in which the agent wrote sliders and series options.
 serde_json = { workspace = true, features = ["preserve_order"] }
 dirs.workspace = true
+jiff = { version = "0.2", default-features = false, features = ["std"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_System_JobObjects"] }

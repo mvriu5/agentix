@@ -27,7 +27,9 @@ impl Prefs {
         Self {
             settings: {
                 let mut settings = store.settings();
-                settings.profiles.identify();
+                if !settings.name_confirmed {
+                    settings.profiles.identify();
+                }
                 settings
             },
             claude_tokens: 0,
@@ -87,12 +89,14 @@ impl Prefs {
         match event {
             Event::ClaudeTokens(n) => self.claude_tokens = self.claude_tokens.saturating_add(*n),
             Event::ClaudeWindow(v) => {
+                let mut sample = v.clone();
+                sample["observed"] = serde_json::json!(crate::store::now() / 1000);
                 if let Some(old) = self
                     .claude_windows
                     .iter_mut()
                     .find(|w| w["minutes"] == v["minutes"])
                 {
-                    let mut next = v.clone();
+                    let mut next = sample;
                     if next["reset"].is_null() {
                         next["reset"] = old["reset"].clone();
                     }
@@ -101,10 +105,11 @@ impl Prefs {
                         && next["blocked"] != true
                     {
                         next["percent"] = old["percent"].clone();
+                        next["observed"] = old["observed"].clone();
                     }
                     *old = next;
                 } else {
-                    self.claude_windows.push(v.clone());
+                    self.claude_windows.push(sample);
                 }
             }
             _ => {}

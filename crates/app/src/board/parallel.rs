@@ -48,42 +48,48 @@ impl Pair {
         self.scope(i, ops)
     }
 }
+/// A lane is active even before its first block has arrived.
+pub(crate) struct WorkingAgent {
+    pub lane: usize,
+    pub provider: Provider,
+    pub parallel: bool,
+    pub focus: Option<String>,
+    pub event: String,
+    pub kind: Option<agentix_core::model::Kind>,
+    pub editing: bool,
+}
+
 impl Board {
-    pub fn working(&self) -> Vec<(usize, String, String)> {
+    pub fn working(&self) -> Vec<WorkingAgent> {
         let Some(reply) = &self.reply else {
             return vec![];
         };
-        let provider = reply.provider.name();
+        let agent = |lane, focus: &Option<String>, status: &str| {
+            let block = focus.as_deref().and_then(|id| self.block(id));
+            WorkingAgent {
+                lane,
+                provider: reply.provider,
+                parallel: reply.pair.is_some(),
+                focus: focus.clone(),
+                event: status.to_owned(),
+                kind: block.map(|b| b.kind),
+                editing: focus.as_ref().is_some_and(|id| reply.before.contains(id)),
+            }
+        };
         if let Some(pair) = &reply.pair {
             return pair
                 .lanes
                 .iter()
                 .enumerate()
                 .filter(|(_, l)| !l.done)
-                .filter_map(|(i, l)| {
-                    Some((
-                        i,
-                        l.focus.clone()?,
-                        format!("{provider} {} · {}", i + 1, l.status),
-                    ))
-                })
+                .map(|(i, l)| agent(i, &l.focus, &l.status))
                 .collect();
         }
-        reply
-            .focus
-            .as_ref()
-            .map(|id| {
-                (
-                    0,
-                    id.clone(),
-                    format!(
-                        "{provider} · {}",
-                        self.activity.as_deref().unwrap_or("Schreibt")
-                    ),
-                )
-            })
-            .into_iter()
-            .collect()
+        vec![agent(
+            0,
+            &reply.focus,
+            self.activity.as_deref().unwrap_or("Schreibt"),
+        )]
     }
     pub(super) fn attach_lane(&mut self, source: Source, prefix: String, cx: &mut Context<Self>) {
         let events = source.events.clone();

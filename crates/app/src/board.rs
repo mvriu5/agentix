@@ -39,6 +39,8 @@ pub struct Failure {
 /// The view of a block. It outlives changes to the block, so charts can animate.
 pub struct Slot {
     pub view: Entity<BlockView>,
+    /// Scale applied on the last actual layout, which can lag behind the camera.
+    pub rendered_scale: std::cell::Cell<f32>,
     /// Goes up whenever the height may have changed.
     pub revision: u64,
     /// When the block appeared, for the fade.
@@ -62,6 +64,7 @@ struct Reply {
 
 mod interactions;
 mod parallel;
+pub(crate) use parallel::WorkingAgent;
 pub enum BoardEvent {
     OpenTool(String),
     FocusTool(String),
@@ -105,6 +108,8 @@ pub struct Board {
     /// Something is not on disk yet, even if a write is under way.
     unsaved: bool,
     saving: Option<Task<()>>,
+    // An earlier autosave may finish after a rename has started another write.
+    pending_write: Option<u64>,
 }
 
 impl EventEmitter<BoardEvent> for Board {}
@@ -143,6 +148,7 @@ impl Board {
             stored,
             unsaved: false,
             saving: None,
+            pending_write: None,
         };
         board.sync_all(false, cx);
         board
@@ -165,9 +171,8 @@ impl Board {
     pub fn set_scale(&mut self, scale: f32, cx: &mut Context<Self>) {
         if self.scale != scale {
             self.scale = scale;
-            for slot in self.slots.values() {
-                slot.view.update(cx, |view, cx| view.set_scale(scale, cx));
-            }
+            // Surface scales visible content lazily as it enters the viewport.
+            // Notifying every offscreen entity here stalls smooth zoom.
             cx.notify();
         }
     }
@@ -236,6 +241,7 @@ impl Board {
             key,
             Slot {
                 view,
+                rendered_scale: std::cell::Cell::new(scale),
                 revision: 0,
                 born: Some(Instant::now()),
                 _events: events,
@@ -656,6 +662,57 @@ impl Board {
         }
     }
 
+    pub fn auto_layout(&mut self, cx: &mut Context<Self>) {
+        // Keep alternative variants untouched. Prefer the actual on-screen
+        // width over the nominal span, especially for manually resized tools.
+        let visible: Vec<_> = self
+            .canvas
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| self.slots.contains_key(&b.id).then_some(i))
+            .collect();
+        let sizes = {
+            let frames = self.frames.borrow();
+            visible
+                .iter()
+                .map(|&i| {
+                    let block = &self.canvas.blocks[i];
+                    let frame = frames.get(&block.id);
+                    let width = block
+                        .pin
+                        .and_then(|p| p.w)
+                        .or_else(|| frame.map(|f| f.right - f.left))
+                        .unwrap_or_else(|| crate::layout::Cell::of(block).width);
+                    let height = frame.map_or(320., |f| f.bottom - f.top);
+                    (width, height)
+                })
+                .collect::<Vec<_>>()
+        };
+        let aspect = self.viewport.get().map_or(1.65, |v| {
+            ((v.right - v.left) / (v.bottom - v.top).max(1.)).clamp(0.5, 3.)
+        });
+        let plan = crate::layout::auto_rows(&sizes, aspect);
+        if visible.iter().zip(&plan).all(|(&i, &(pin, row))| {
+            let block = &self.canvas.blocks[i];
+            // Only the first row's y is authoritative. Rounding at a new
+            // zoom must not add another undo entry for unchanged rows.
+            block.dashboard == Some(row)
+                && block.pin.is_some_and(|p| {
+                    p.x == pin.x && p.w == pin.w && (row.row != 0 || p.y == pin.y)
+                })
+        }) {
+            return;
+        }
+        self.edit(cx, |board| {
+            for (i, (pin, row)) in visible.into_iter().zip(plan) {
+                let block = &mut board.canvas.blocks[i];
+                block.pin = Some(pin);
+                block.dashboard = Some(row);
+            }
+        });
+    }
+
     pub fn unpin(&mut self, ids: &[String], cx: &mut Context<Self>) {
         self.edit(cx, |board| {
             for block in &mut board.canvas.blocks {
@@ -758,26 +815,34 @@ impl Board {
         let timer = cx.background_executor().timer(SAVE_DELAY);
         self.saving = Some(cx.spawn(async move |this, cx| {
             timer.await;
-            let _ = this.update(cx, Self::save);
+            let _ = this.update(cx, Self::save_pending);
         }));
     }
 
-    fn save(&mut self, cx: &mut Context<Self>) {
-        self.saving = None;
+    pub(crate) fn save_pending(&mut self, cx: &mut Context<Self>) {
+        if self.saving.take().is_none() {
+            return;
+        }
         self.stored = true;
         let (store, id) = (self.store.clone(), self.id.clone());
         let (version, document) = (store.version(), self.document());
+        self.pending_write = Some(version);
         let write = cx.background_spawn(async move { store.save(&id, version, &document) });
         cx.spawn(async move |this, cx| {
             let result = write.await;
-            let _ = this.update(cx, |board, cx| match result {
-                Ok(()) => board.unsaved = board.saving.is_some(),
-                Err(error) => {
+            let _ = this.update(cx, |board, cx| {
+                if board.pending_write != Some(version) {
+                    return;
+                }
+                board.pending_write = None;
+                if let Err(error) = result {
                     board.failure = Some(Failure {
                         text: format!("Speichern fehlgeschlagen: {error}"),
                         message: None,
                     });
                     cx.notify();
+                } else {
+                    board.unsaved = board.saving.is_some();
                 }
             });
         })
@@ -788,6 +853,7 @@ impl Board {
     pub fn flush(&mut self) {
         if self.unsaved {
             self.saving = None;
+            self.pending_write = None;
             self.stored = true;
             let version = self.store.version();
             match self.store.save(&self.id, version, &self.document()) {
@@ -802,6 +868,7 @@ impl Board {
         self.queue.clear();
         self.reply = None;
         self.saving = None;
+        self.pending_write = None;
         self.unsaved = false;
     }
 }

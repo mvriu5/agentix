@@ -64,6 +64,9 @@ pub struct Placement {
 #[serde(default)]
 pub struct Settings {
     pub profiles: crate::profiles::Book,
+    pub name_confirmed: bool,
+    pub dark_mode: bool,
+    pub canvas_order: Vec<String>,
     pub provider: Provider,
     /// Providers without an entry use the CLI's own default.
     pub models: HashMap<Provider, String>,
@@ -83,8 +86,16 @@ pub struct Entry {
     pub modified: u64,
 }
 
+#[derive(Default)]
+struct HeadCache {
+    generation: u64,
+    entries: HashMap<PathBuf, (SystemTime, u64, Entry)>,
+}
+
 pub struct Store {
     dir: PathBuf,
+    // Reopening the sidebar should not deserialize every unchanged canvas.
+    heads: Mutex<HeadCache>,
     next: AtomicU64,
     /// Latest version written per file, so a slow older write cannot win.
     written: Mutex<HashMap<PathBuf, u64>>,
@@ -114,6 +125,7 @@ impl Store {
             .filter(|file| file.try_lock().is_ok());
         Self {
             dir,
+            heads: Mutex::default(),
             next: AtomicU64::new(1),
             written: Mutex::default(),
             lock,
@@ -181,6 +193,14 @@ impl Store {
         struct Title {
             title: Option<String>,
         }
+        // Never block a foreground save on a directory scan. A newer scan or
+        // write invalidates this snapshot while it is being populated.
+        let (generation, mut previous) = {
+            let mut cache = self.heads.lock().unwrap();
+            cache.generation += 1;
+            (cache.generation, std::mem::take(&mut cache.entries))
+        };
+        let mut heads = HashMap::with_capacity(previous.len());
         let mut entries: Vec<_> = fs::read_dir(self.dir.join("canvases"))
             .into_iter()
             .flatten()
@@ -190,15 +210,35 @@ impl Store {
                 if path.extension()? != "json" {
                     return None;
                 }
-                let head: Head = read(&path)?;
-                Some(Entry {
+                let stamp = file
+                    .metadata()
+                    .ok()
+                    .and_then(|m| Some((m.modified().ok()?, m.len())));
+                if let Some(cached) = previous.remove(&path)
+                    && stamp == Some((cached.0, cached.1))
+                {
+                    let entry = cached.2.clone();
+                    heads.insert(path, cached);
+                    return Some(entry);
+                }
+                // A background indexer never renames a potentially replaced file.
+                let head: Head = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
+                let entry = Entry {
                     id: path.file_stem()?.to_str()?.to_owned(),
                     title: head.canvas.title,
                     modified: head.modified,
-                })
+                };
+                if let Some((time, len)) = stamp {
+                    heads.insert(path, (time, len, entry.clone()));
+                }
+                Some(entry)
             })
             .collect();
         entries.sort_by_key(|e| std::cmp::Reverse(e.modified));
+        let mut cache = self.heads.lock().unwrap();
+        if cache.generation == generation {
+            cache.entries = heads;
+        }
         entries
     }
 
@@ -207,7 +247,16 @@ impl Store {
     }
 
     pub fn save(&self, id: &str, version: u64, document: &Document) -> io::Result<()> {
-        self.write(self.canvas_path(id), version, document)
+        let path = self.canvas_path(id);
+        self.write(path.clone(), version, document)?;
+        self.invalidate_head(&path);
+        Ok(())
+    }
+
+    fn invalidate_head(&self, path: &Path) {
+        let mut cache = self.heads.lock().unwrap();
+        cache.generation += 1;
+        cache.entries.remove(path);
     }
 
     pub fn delete(&self, id: &str) -> io::Result<()> {
@@ -215,6 +264,7 @@ impl Store {
         let version = self.version();
         let mut written = self.written.lock().unwrap();
         written.insert(path.clone(), version);
+        self.invalidate_head(&path);
         match fs::remove_file(path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),

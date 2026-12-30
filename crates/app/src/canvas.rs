@@ -3,6 +3,7 @@
 mod connections;
 mod inline;
 mod navigation;
+mod snap;
 mod surface;
 mod visual;
 
@@ -56,6 +57,7 @@ enum Gesture {
     /// Block ids with their distance to the mouse, in canvas pixels.
     Move {
         blocks: Vec<(String, f32, f32, Option<f32>)>,
+        align: Box<snap::Alignment>,
     },
     Resize {
         id: String,
@@ -74,10 +76,13 @@ enum Zone {
 }
 
 struct Measured {
+    index: usize,
+    cell: crate::layout::Cell,
     panel_height: Option<f32>,
     revision: u64,
-    width: f32,
-    height: f32,
+    /// Final packed position, independent of the camera and animation.
+    target: Rect,
+    motion: navigation::BlockMotion,
 }
 
 pub struct CanvasView {
@@ -93,6 +98,8 @@ pub struct CanvasView {
     /// Scroll along with what the agent writes.
     follow: bool,
     choice: Option<String>,
+    /// Fit after layout, when target frames reflect the newly arranged rows.
+    pub fit_layout: bool,
     pub(crate) map_open: bool,
     pub slide: Option<String>,
     saved: Option<Camera>,
@@ -102,8 +109,9 @@ pub struct CanvasView {
     hovered: Option<String>,
     zone: Zone,
     heights: HashMap<String, Measured>,
-    /// Where blocks are shown right now, on the way to their place in the layout.
-    shown: HashMap<String, (f32, f32)>,
+    /// Stable back-to-front order while only the camera or cursor moves.
+    paint_order: Option<Rc<[usize]>>,
+    repack: bool,
     /// Painted blocks from back to front.
     rects: Vec<(String, Rect)>,
     bounds: Bounds<Pixels>,
@@ -176,6 +184,7 @@ impl CanvasView {
             covered,
             follow: busy,
             choice: None,
+            fit_layout: false,
             map_open: false,
             slide: None,
             saved: None,
@@ -185,7 +194,8 @@ impl CanvasView {
             hovered: None,
             zone: Zone::Body,
             heights: HashMap::new(),
-            shown: HashMap::new(),
+            paint_order: None,
+            repack: true,
             rects: vec![],
             bounds: Bounds::default(),
             frame: None,
@@ -209,11 +219,20 @@ impl CanvasView {
         self.zoomed(cx);
     }
 
+    fn glide_zoom(&mut self, at: (f32, f32), factor: f32, cx: &mut Context<Self>) {
+        if cx.reduce_motion() {
+            return self.zoom_to(at, self.camera.zoom * factor, cx);
+        }
+        self.follow = false;
+        self.camera.glide_zoom(at, factor);
+        cx.notify();
+    }
+
     /// One step in or out around the middle of the view.
     pub fn zoom_step(&mut self, closer: bool, cx: &mut Context<Self>) {
         let factor = if closer { ZOOM_STEP } else { 1. / ZOOM_STEP };
         let (w, h) = self.camera.size;
-        self.zoom_to((w / 2., h / 2.), self.camera.zoom * factor, cx);
+        self.glide_zoom((w / 2., h / 2.), factor, cx);
     }
 
     pub fn zoom_reset(&mut self, cx: &mut Context<Self>) {
@@ -242,7 +261,11 @@ impl CanvasView {
         let (mut dx, mut dy) = (f32::from(delta.x), f32::from(delta.y));
         if e.modifiers.control {
             let at = self.local(e.position);
-            self.zoom_to(at, self.camera.zoom * (dy * 0.002).exp(), cx);
+            let factor = (dy * 0.002).exp();
+            match e.delta {
+                ScrollDelta::Lines(_) => self.glide_zoom(at, factor, cx),
+                ScrollDelta::Pixels(_) => self.zoom_to(at, self.camera.zoom * factor, cx),
+            }
             return;
         }
         if e.modifiers.shift && dx == 0. {
@@ -331,6 +354,19 @@ impl CanvasView {
                 return;
             }
         }
+        if e.button == MouseButton::Left
+            && e.click_count == 2
+            && !e.modifiers.modified()
+            && !window.default_prevented()
+            && let Some((id, Zone::Body | Zone::Grip)) = &hit
+            && let Some(rect) = self.rect(id)
+        {
+            self.follow = false;
+            self.gesture = Gesture::None;
+            self.camera.focus(rect, self.covered.get(), 1.8);
+            cx.notify();
+            return;
+        }
         // An empty input keeps the focus: one can go on typing right away.
         // Text that was just selected in a block needs it for copying, though.
         if self.input.read(cx).text().is_empty() && !window.default_prevented() {
@@ -339,6 +375,7 @@ impl CanvasView {
         }
         self.start = e.position;
         self.last = e.position;
+        self.camera.begin_pan(Instant::now());
         self.gesture = match (e.button, hit) {
             (MouseButton::Left, Some((id, Zone::Edge))) => Gesture::Resize { id, started: false },
             (MouseButton::Left, Some((id, _))) => Gesture::Press {
@@ -388,10 +425,12 @@ impl CanvasView {
             }
             Gesture::Pan { moved: before } => {
                 if before {
-                    self.camera.pan(step.x.into(), step.y.into());
+                    self.camera
+                        .drag_pan(step.x.into(), step.y.into(), Instant::now());
                 } else if moved {
                     self.follow = false;
-                    self.camera.pan(from_start.x.into(), from_start.y.into());
+                    self.camera
+                        .drag_pan(from_start.x.into(), from_start.y.into(), Instant::now());
                 }
                 self.gesture = Gesture::Pan {
                     moved: before || moved,
@@ -399,7 +438,7 @@ impl CanvasView {
             }
             Gesture::Press { id, single, .. } if moved => {
                 self.gesture = self.start_move(id, single, cx);
-                self.drag(e.position, cx);
+                self.drag(e, cx);
             }
             Gesture::Resize { id, started } if moved || started => {
                 if !started {
@@ -417,9 +456,9 @@ impl CanvasView {
                 }
                 self.gesture = Gesture::Resize { id, started: true };
             }
-            Gesture::Move { blocks } => {
-                self.gesture = Gesture::Move { blocks };
-                self.drag(e.position, cx);
+            gesture @ Gesture::Move { .. } => {
+                self.gesture = gesture;
+                self.drag(e, cx);
             }
             gesture => self.gesture = gesture,
         }
@@ -461,6 +500,7 @@ impl CanvasView {
             }
         });
         let board = self.board.read(cx);
+        let align = snap::Alignment::new(&self.rects, &ids, (x, y));
         let blocks = ids.into_iter().filter_map(|id| {
             let rect = self.rect(&id)?;
             let block = board.block(&id)?;
@@ -475,16 +515,23 @@ impl CanvasView {
         });
         Gesture::Move {
             blocks: blocks.collect(),
+            align: Box::new(align),
         }
     }
 
-    fn drag(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let Gesture::Move { blocks } = &self.gesture else {
+    fn drag(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let cursor = self.canvas_point(e.position);
+        let Gesture::Move { blocks, align } = &mut self.gesture else {
             return;
         };
-        let (x, y) = self.canvas_point(position);
+        let (x, y) = align.adjust(
+            cursor,
+            &self.rects,
+            &self.camera,
+            e.modifiers.control || e.modifiers.platform,
+        );
         self.board.update(cx, |board, cx| {
-            for (id, dx, dy, w) in blocks {
+            for (id, dx, dy, w) in blocks.iter() {
                 let (x, y) = (x - dx, y - dy);
                 board.pin(id, Pin { x, y, w: *w }, cx);
             }
@@ -537,6 +584,9 @@ impl CanvasView {
                 });
             }
             Gesture::Pan { moved: false } => self.board.update(cx, Board::deselect),
+            Gesture::Pan { moved: true } if !cx.reduce_motion() => {
+                self.camera.release_pan(Instant::now());
+            }
             Gesture::None => return,
             _ => {}
         }
@@ -558,7 +608,7 @@ impl CanvasView {
     /// Is this block in the user's hand? Then it follows the mouse without delay.
     fn held(&self, id: &str) -> bool {
         match &self.gesture {
-            Gesture::Move { blocks } => blocks.iter().any(|(i, ..)| i == id),
+            Gesture::Move { align, .. } => align.ids.contains(id),
             Gesture::Resize { id: i, .. } => i == id,
             _ => false,
         }

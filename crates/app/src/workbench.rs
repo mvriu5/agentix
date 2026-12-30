@@ -68,6 +68,14 @@ impl Session {
                     "text/javascript",
                     Cow::Borrowed(include_bytes!("../workbench/pdf.worker.min.mjs")),
                 ),
+                "/Geist400.ttf" => (
+                    "font/ttf",
+                    Cow::Borrowed(include_bytes!("../fonts/Geist400.ttf")),
+                ),
+                "/Geist600.ttf" => (
+                    "font/ttf",
+                    Cow::Borrowed(include_bytes!("../fonts/Geist600.ttf")),
+                ),
                 "/claude.svg" => (
                     "image/svg+xml",
                     Cow::Borrowed(include_bytes!("../brands/claude.svg")),

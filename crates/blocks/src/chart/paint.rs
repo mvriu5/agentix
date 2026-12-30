@@ -40,7 +40,7 @@ fn ink(color: u32) -> Hsla {
 }
 
 fn baseline_ink() -> Hsla {
-    rgb(0xc4c8ce).into()
+    theme::baseline()
 }
 
 /// Bars that stand side by side in one category.
@@ -366,7 +366,7 @@ fn x_name(chart: &Chart, x: f64) -> String {
 fn hover(scene: &Scene, plot: &Plot, mouse: Xy) -> Option<Hover> {
     let chart = &*scene.chart;
     let series = || chart.series.iter().zip(&scene.frame.series);
-    let row = |s: &Series, y: f64| (s.color, amount(y, &chart.unit), s.name.clone());
+    let row = |s: &Series, y: f64| (s.color.resolve(), amount(y, &chart.unit), s.name.clone());
 
     if chart.functions() {
         // Snap to round x values so that the numbers can be read.
@@ -379,7 +379,7 @@ fn hover(scene: &Scene, plot: &Plot, mouse: Xy) -> Option<Hover> {
         for one in &chart.series {
             let y = one.formula.as_ref().map(|f| f.eval(x, &scene.params));
             if let Some(y) = y.filter(|y| y.is_finite()) {
-                dots.push((y, one.color));
+                dots.push((y, one.color.resolve()));
                 rows.push(row(one, y));
             }
         }
@@ -406,7 +406,7 @@ fn hover(scene: &Scene, plot: &Plot, mouse: Xy) -> Option<Hover> {
         };
         return Some(Hover {
             x: point.0,
-            dots: vec![(y, one.color)],
+            dots: vec![(y, one.color.resolve())],
             tip: Tip { title, rows: vec![row(one, y)], at: mouse },
         });
     }
@@ -427,9 +427,9 @@ fn hover(scene: &Scene, plot: &Plot, mouse: Xy) -> Option<Hover> {
             Kind::Bar => {}
             Kind::Area if chart.stacked => {
                 sum += y;
-                dots.push((sum, one.color));
+                dots.push((sum, one.color.resolve()));
             }
-            _ => dots.push((y, one.color)),
+            _ => dots.push((y, one.color.resolve())),
         }
     }
     if rows.is_empty() {
@@ -467,7 +467,7 @@ fn end_labels(scene: &Scene, pen: &Pen) -> Vec<End> {
         }
         let shape = |y| value_label(y, end, chart, pen);
         ys.push(end);
-        ends.push(End { y, label: shape(y), room: width(&shape(end)), color: one.color });
+        ends.push(End { y, label: shape(y), room: width(&shape(end)), color: one.color.resolve() });
     }
     let span = scene.rest.y.1 - scene.rest.y.0;
     let room = f64::from(16. / (height(chart) - 36.)) * span;
@@ -506,7 +506,7 @@ fn areas(scene: &Scene, plot: &Plot, pen: &mut Pen) {
         if one.kind != Kind::Area {
             continue;
         }
-        let color = ink(one.color);
+        let color = ink(one.color.resolve());
         if !chart.stacked {
             for run in runs(points, plot) {
                 let mut shape = run.clone();
@@ -540,12 +540,13 @@ fn lines(scene: &Scene, plot: &Plot, pen: &mut Pen) {
         if !line && one.formula.is_none() {
             continue;
         }
+        let color = ink(one.color.resolve());
         for run in runs(points, plot) {
             if run.len() == 1 {
                 // A single value between two gaps would otherwise be invisible.
-                pen.dot(run[0], 3. * pen.s, 0., ink(one.color));
+                pen.dot(run[0], 3. * pen.s, 0., color);
             } else {
-                pen.line(&run, 2. * pen.s, ink(one.color));
+                pen.line(&run, 2. * pen.s, color);
             }
         }
     }
@@ -562,10 +563,11 @@ fn dots(scene: &Scene, plot: &Plot, pen: &mut Pen) {
         if one.kind != Kind::Scatter || one.formula.is_some() {
             continue;
         }
+        let color = ink(one.color.resolve()).opacity(0.9);
         for (x, y) in points {
             if let Some(y) = y {
                 let at = (plot.x(*x), plot.y(*y));
-                pen.dot(at, radius * pen.s, ring * pen.s, ink(one.color).opacity(0.9));
+                pen.dot(at, radius * pen.s, ring * pen.s, color);
             }
         }
     }
@@ -603,6 +605,7 @@ fn pieces(scene: &Scene) -> Vec<Piece> {
         .zip(&scene.frame.series)
         .filter(|(s, _)| s.kind == Kind::Bar);
     for (slot, (one, points)) in bars.enumerate() {
+        let color = ink(one.color.resolve());
         for (cat, y) in points {
             let (Some(y), Some(sum)) = (*y, sums.get_mut(*cat as usize)) else {
                 continue;
@@ -622,7 +625,7 @@ fn pieces(scene: &Scene) -> Vec<Piece> {
                 base,
                 tip: base + y,
                 last: true,
-                color: ink(one.color),
+                color,
             });
         }
     }
@@ -830,7 +833,7 @@ fn horizontal(scene: &Scene, w: f32, h: f32, mouse: Option<Xy>, pen: &mut Pen) -
         .zip(&frame.series)
         .filter_map(|(one, points)| {
             let y = points.iter().find(|p| p.0 as usize == row)?.1?;
-            Some((one.color, amount(y, &chart.unit), one.name.clone()))
+            Some((one.color.resolve(), amount(y, &chart.unit), one.name.clone()))
         })
         .collect();
     let title = cats.get(row)?.clone();
@@ -883,7 +886,7 @@ fn pie(scene: &Scene, size: f32, mouse: Option<Xy>, pen: &mut Pen) -> Option<Tip
         } else {
             shape.push((center, center));
         }
-        let color = chart.slices.get(i).copied().unwrap_or(theme::GRAY);
+        let color = chart.slices.get(i).map_or(theme::GRAY, |c| c.resolve());
         pen.polygon(&shape, ink(color));
     }
     if slices.iter().filter(|(a, b)| b > a).count() > 1 {
@@ -909,7 +912,7 @@ fn pie(scene: &Scene, size: f32, mouse: Option<Xy>, pen: &mut Pen) -> Option<Tip
     }
     let i = hovered?;
     let value = values.get(i)?.1?;
-    let color = chart.slices.get(i).copied().unwrap_or(theme::GRAY);
+    let color = chart.slices.get(i).map_or(theme::GRAY, |c| c.resolve());
     Some(Tip {
         title: chart.cats.as_ref()?.get(i)?.clone(),
         rows: vec![(color, amount(value, &chart.unit), share(chart, value))],

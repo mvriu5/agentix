@@ -3,6 +3,20 @@ use agentix_blocks::theme;
 use gpui::{Context, Div, Focusable, Window, div, prelude::*, px};
 
 impl Shell {
+    fn auto_layout(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.board.read(cx).busy() {
+            return;
+        }
+        self.tools = false;
+        self.board.update(cx, crate::board::Board::auto_layout);
+        self.canvas.update(cx, |view, cx| {
+            view.fit_layout = true;
+            cx.notify();
+        });
+        w.focus(&self.canvas.focus_handle(cx), cx);
+        cx.notify();
+    }
+
     fn slides(&self, cx: &Context<Self>) -> Vec<String> {
         let b = self.board.read(cx);
         let frames = b.frames.borrow();
@@ -165,15 +179,42 @@ impl Shell {
                     }))
                     .child(row);
             }
-            panel = panel.child(menu);
+            let available = (f32::from(w.viewport_size().height) - bottom - 124.).max(96.);
+            panel = panel.child(
+                menu.id("studio-actions")
+                    .max_h(px(available))
+                    .overflow_y_scroll(),
+            );
         }
-        panel.child(ui::popover().child(
-            ui::icon_button("studio", "tools", "Ansicht, Präsentation und Export").on_click(
-                cx.listener(|s, _, _, cx| {
-                    s.tools = !s.tools;
-                    cx.notify();
-                }),
-            ),
-        ))
+        let busy = b.busy();
+        panel.child(
+            ui::popover()
+                .gap(px(2.))
+                .child(
+                    ui::icon_button(
+                        "auto-layout",
+                        "auto-layout",
+                        if busy {
+                            "Auto-Layout nach der Antwort verfügbar"
+                        } else {
+                            "Auto-Layout · Alle Blöcke anordnen und einpassen"
+                        },
+                    )
+                    .debug_selector(|| "auto-layout".into())
+                    .when(busy, |button| button.opacity(0.45).cursor_default())
+                    .when(!busy, |button| {
+                        button.on_click(cx.listener(|s, _, w, cx| {
+                            s.auto_layout(w, cx);
+                        }))
+                    }),
+                )
+                .child(
+                    ui::icon_button("studio", "tools", "Ansicht, Präsentation und Export")
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.tools = !s.tools;
+                            cx.notify();
+                        })),
+                ),
+        )
     }
 }

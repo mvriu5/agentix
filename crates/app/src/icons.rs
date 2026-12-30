@@ -22,6 +22,8 @@ macro_rules! icons {
 }
 
 icons! {
+    "settings": r#"<path stroke-width="1.35" d="M6.8 1h2.4l.35 1.65 1.12.46 1.42-.91 1.71 1.71-.91 1.42.46 1.12L15 6.8v2.4l-1.65.35-.46 1.12.91 1.42-1.71 1.71-1.42-.91-1.12.46L9.2 15H6.8l-.35-1.65-1.12-.46-1.42.91-1.71-1.71.91-1.42-.46-1.12L1 9.2V6.8l1.65-.35.46-1.12-.91-1.42L3.91 2.2l1.42.91 1.12-.46Z"/><circle cx="8" cy="8" r="2.35"/>"#,
+    "auto-layout": r#"<rect x="1.5" y="1.5" width="5" height="5" rx="1"/><rect x="9.5" y="1.5" width="5" height="5" rx="1"/><rect x="1.5" y="9.5" width="5" height="5" rx="1"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/>"#,
     "back": r#"<path d="M10 3L5 8l5 5"/>"#,
     "forward": r#"<path d="M6 3l5 5-5 5"/>"#,
     "external": r#"<path d="M9 2h5v5M14 2 7 9M6 3H2v11h11v-4"/>"#,
@@ -46,6 +48,7 @@ icons! {
     "note-block":r#"<path d="M2 3h12v8H7l-4 3v-3H2zM5 6h6M5 8h4"/>"#,
     "target-block":r#"<circle cx="8" cy="8" r="5"/><path d="M8 1v4M8 11v4M1 8h4M11 8h4"/>"#,
     "agent-pointer":r#"<path d="M2 1.6l11.5 6-5.3 1.1L6.6 14z" fill="currentColor"/>"#,
+    "agent-pointer-down":r#"<path d="M2 14.4l11.5-6-5.3-1.1L6.6 2z" fill="currentColor"/>"#,
     "sidebar":r#"<rect x="1.5" y="2" width="13" height="12" rx="2.5"/><path d="M6 2v12"/>"#,
     "trash": r#"<path d="M2.75 4.25h10.5M6 4.25V3c0-.4.35-.75.75-.75h2.5c.4 0 .75.35.75.75v1.25M4 4.25l.55 8.3c.04.67.6 1.2 1.27 1.2h4.36c.67 0 1.23-.53 1.27-1.2l.55-8.3M6.75 7v4M9.25 7v4"/>"#,
 }

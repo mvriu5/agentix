@@ -1,6 +1,6 @@
 //! Places blocks on the canvas. All sizes are canvas pixels at 100 % zoom.
 
-use agentix_core::model::{Block, DashboardRow, Kind, Space, Width};
+use agentix_core::model::{Block, DashboardRow, Kind, Pin, Space, Width};
 
 pub const COLUMN: f32 = 1200.;
 pub const GAP: f32 = 32.;
@@ -91,6 +91,47 @@ impl Cell {
 fn span_width(span: u32) -> f32 {
     let column = (COLUMN - GAP * (COLUMNS - 1) as f32) / COLUMNS as f32;
     column * span as f32 + GAP * (span - 1) as f32
+}
+
+/// Pack in reading order. Test a few row widths around the ideal area for
+/// the current viewport, keeping the arrangement with the largest fit zoom.
+/// The renderer reconciles row heights as images and editors finish loading.
+pub fn auto_rows(sizes: &[(f32, f32)], aspect: f32) -> Vec<(Pin, DashboardRow)> {
+    let area: f32 = sizes.iter().map(|(w, h)| (w + GAP) * (h + GAP)).sum();
+    let ideal = (area * aspect).sqrt();
+    // Keep natural half- and third-width layouts together on wide screens.
+    let minimum = COLUMN * aspect.min(1.);
+    let mut best = Vec::new();
+    let mut score = f32::INFINITY;
+    for limit in [COLUMN, ideal * 0.85, ideal, ideal * 1.25, ideal * 1.5] {
+        let mut rows = Vec::with_capacity(sizes.len());
+        let (mut row, mut x, mut y) = (0, 0., 0.);
+        let (mut right, mut bottom) = (0_f32, 0_f32);
+        for &(w, h) in sizes {
+            if x > 0. && x + w > limit.max(minimum) + 0.01 {
+                row += 1;
+                x = 0.;
+                y = bottom + GAP;
+            }
+            rows.push((
+                Pin { x, y, w: Some(w) },
+                DashboardRow {
+                    id: 0,
+                    row,
+                    gap: GAP,
+                },
+            ));
+            right = right.max(x + w);
+            bottom = bottom.max(y + h);
+            x += w + GAP;
+        }
+        let cost = (right / aspect).max(bottom);
+        if cost < score {
+            best = rows;
+            score = cost;
+        }
+    }
+    best
 }
 
 /// Find the first free row, examining only the bottom edges of obstacles.
@@ -238,7 +279,26 @@ pub fn arrange(cells: &[Cell], mut measure: impl FnMut(usize, f32) -> f32) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agentix_core::model::Pin;
+    #[test]
+    fn auto_rows_keep_widths_and_reflow_after_content_grows() {
+        let sizes = [(584., 128.), (584., 200.), (760., 160.)];
+        let plan = auto_rows(&sizes, 1.65);
+        let cells = plan
+            .iter()
+            .map(|&(pin, row)| {
+                let mut c = cell(Kind::Chart, Width::Full, Some(pin));
+                c.dashboard = Some(row);
+                c
+            })
+            .collect::<Vec<_>>();
+        let rects = flow(&cells, &[440., 200., 160.]);
+        assert_eq!(rects[1].x, rects[0].right() + GAP);
+        assert_eq!(rects[2].y, rects[0].bottom() + GAP);
+        for (i, rect) in rects.iter().enumerate() {
+            assert_eq!(rect.w, sizes[i].0);
+            assert!(rects[..i].iter().all(|other| !other.intersects(rect)));
+        }
+    }
 
     #[test]
     fn tools_use_a_readable_width_but_respect_manual_sizes() {

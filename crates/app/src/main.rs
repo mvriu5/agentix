@@ -53,8 +53,10 @@ fn main() {
         input::bind_keys(cx);
         shell::bind_keys(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
+        let settings = store.settings();
+        agentix_blocks::theme::set_dark(settings.dark_mode);
         let options = WindowOptions {
-            window_bounds: Some(window_bounds(store.settings().window, cx)),
+            window_bounds: Some(window_bounds(settings.window, cx)),
             window_min_size: Some(size(px(MIN_SIZE.0), px(MIN_SIZE.1))),
             titlebar: Some(TitlebarOptions {
                 title: Some("Agentix".into()),
@@ -65,7 +67,9 @@ fn main() {
         };
         cx.open_window(options, move |window, cx| {
             cx.new(|cx| {
-                let shell = Shell::new(store, window, cx);
+                let mut shell = Shell::new(store, window, cx);
+                #[cfg(any(windows, target_os = "macos"))]
+                shell.welcome(cx);
                 shell.prefs.update(cx, |prefs, cx| prefs.refresh(cx));
                 #[cfg(debug_assertions)]
                 debug::prepare(window, cx);

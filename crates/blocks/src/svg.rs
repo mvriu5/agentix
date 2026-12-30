@@ -185,7 +185,9 @@ impl SvgView {
         )
         .size_full();
         // Small drawings may grow a little, but text must not become huge.
+        // SVG text defaults to black. Keep authored drawings on their original paper.
         crate::fitted(px(natural.width().max(120.) * 1.25 * scale), ratio, drawing)
+            .when(theme::is_dark(), |paper| paper.bg(gpui::white()))
             .into_any_element()
     }
 }

@@ -8,8 +8,14 @@ use gpui::{
 
 /// Soft shadow for everything that floats above the canvas.
 pub fn shadow() -> Vec<BoxShadow> {
+    let dark = theme::is_dark();
     let layer = |y: f32, blur: f32, alpha: f32| {
-        BoxShadow::new(px(0.), px(y), hsla(220. / 360., 0.4, 0.12, alpha)).blur_radius(px(blur))
+        let color = if dark {
+            hsla(0., 0., 0., alpha * 4.)
+        } else {
+            hsla(220. / 360., 0.4, 0.12, alpha)
+        };
+        BoxShadow::new(px(0.), px(y), color).blur_radius(px(blur))
     };
     vec![layer(1., 2., 0.04), layer(6., 24., 0.07)]
 }
@@ -25,10 +31,10 @@ pub fn icon(name: &'static str, size: f32, color: Hsla) -> Svg {
 pub fn provider_icon(provider: agentix_core::agent::Provider, size: f32) -> Svg {
     use agentix_core::agent::Provider;
     let (path, color) = match provider {
-        Provider::Claude => ("brand-claude", 0xd56b47),
-        Provider::Codex => ("brand-codex", 0x2563cf),
+        Provider::Claude => ("brand-claude", theme::provider_claude()),
+        Provider::Codex => ("brand-codex", theme::provider_codex()),
     };
-    icon(path, size, gpui::rgb(color).into())
+    icon(path, size, color)
 }
 
 /// Mouse, keyboard and focus behaviour of a button without a look of its own.
@@ -60,14 +66,14 @@ pub fn icon_button(
         .tooltip(tooltip(tip))
 }
 
-/// White box for menus. It keeps the mouse away from what is below.
+/// Floating menus keep the mouse away from what is below.
 pub fn popover() -> Div {
     div()
         .occlude()
         .flex()
         .flex_col()
         .p(px(6.))
-        .bg(theme::surface())
+        .bg(theme::raised())
         .border_1()
         .border_color(theme::border())
         .rounded(px(12.))

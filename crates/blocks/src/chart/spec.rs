@@ -45,10 +45,27 @@ pub type Point = (f64, Option<f64>);
 pub struct Series {
     pub name: String,
     pub kind: Kind,
-    pub color: u32,
+    pub color: ChartColor,
     /// With categories, x is their index.
     pub points: Vec<Point>,
     pub formula: Option<Expr>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ChartColor {
+    Automatic,
+    Palette(usize),
+    Fixed(u32),
+}
+
+impl ChartColor {
+    pub fn resolve(self) -> u32 {
+        match self {
+            Self::Palette(index) => theme::series_color(index),
+            Self::Fixed(color) => color,
+            Self::Automatic => theme::GRAY,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -78,8 +95,8 @@ pub struct Chart {
     pub kind: Kind,
     /// Names along the category axis, or None for a numeric x axis.
     pub cats: Option<Vec<String>>,
-    /// Slices of a pie are categories, and `slices` are their colours.
-    pub slices: Vec<u32>,
+    /// Pie palette indices. The combined "other" slice is always grey.
+    pub slices: Vec<ChartColor>,
     pub series: Vec<Series>,
     pub unit: String,
     pub stacked: bool,
@@ -120,7 +137,10 @@ impl Chart {
             let mut one = Series {
                 name: label(field(&["name", "label"])),
                 kind: own.filter(|_| !kind.round()).unwrap_or(kind),
-                color: field(&["color"]).as_str().and_then(theme::named).unwrap_or(u32::MAX),
+                color: field(&["color"])
+                    .as_str()
+                    .and_then(theme::named)
+                    .map_or(ChartColor::Automatic, ChartColor::Fixed),
                 points: Vec::new(),
                 formula: None,
             };
@@ -271,7 +291,7 @@ impl Chart {
                 y.filter(|y| *y > 0.).map(|y| (name, y))
             })
             .collect();
-        self.slices = (0..slices.len().min(8)).map(|i| theme::SERIES[i]).collect();
+        self.slices = (0..slices.len().min(8)).map(ChartColor::Palette).collect();
         if slices.len() > 8 {
             let mut sizes: Vec<f64> = slices.iter().map(|s| s.1).collect();
             sizes.sort_by(|a, b| b.total_cmp(a));
@@ -289,7 +309,7 @@ impl Chart {
             slices = kept;
             self.slices.truncate(slices.len());
             if let Some(last) = self.slices.last_mut() {
-                *last = theme::GRAY;
+                *last = ChartColor::Fixed(theme::GRAY);
             }
         }
         series.points = slices.iter().enumerate().map(|(i, s)| (i as f64, Some(s.1))).collect();
@@ -373,10 +393,10 @@ fn categorise(series: &mut [Series]) -> Vec<String> {
 
 /// Gives every series without a colour the next free one.
 fn colour(series: &mut [Series]) {
-    let taken: Vec<u32> = series.iter().map(|s| s.color).collect();
-    let mut free = theme::SERIES.into_iter().filter(|c| !taken.contains(c));
-    for one in series.iter_mut().filter(|s| s.color == u32::MAX) {
-        one.color = free.next().unwrap_or(theme::GRAY);
+    let taken: Vec<_> = series.iter().map(|s| s.color).collect();
+    let free = (0..theme::SERIES.len()).filter(|&i| !taken.contains(&ChartColor::Fixed(theme::SERIES[i])));
+    for (one, index) in series.iter_mut().filter(|s| s.color == ChartColor::Automatic).zip(free) {
+        one.color = ChartColor::Palette(index);
     }
 }
 
@@ -513,6 +533,8 @@ mod tests {
         let chart = parse(&format!(r#"{{"kind":"donut","series":[{{"data":[{}]}}]}}"#, data.join(","))).unwrap();
         let cats = chart.cats.unwrap();
         assert_eq!((cats.len(), cats[7].as_str()), (8, "Andere"));
+        assert_eq!(chart.slices[0], ChartColor::Palette(0));
+        assert_eq!(chart.slices[7], ChartColor::Fixed(theme::GRAY));
         let sum: f64 = chart.series[0].points.iter().filter_map(|p| p.1).sum();
         assert_eq!(sum, 78.);
     }
@@ -520,7 +542,13 @@ mod tests {
     #[test]
     fn colours_are_given_in_order_and_stay_free() {
         let chart = parse(r##"{"series":[{"data":[1]},{"data":[1],"color":"blue"},{"data":[1],"color":"#abc"}]}"##).unwrap();
-        let colors: Vec<u32> = chart.series.iter().map(|s| s.color).collect();
-        assert_eq!(colors, [theme::SERIES[1], theme::SERIES[0], 0xaabbcc]);
+        let colors: Vec<_> = chart.series.iter().map(|s| s.color).collect();
+        assert_eq!(colors, [
+            ChartColor::Palette(1),
+            ChartColor::Fixed(theme::SERIES[0]),
+            ChartColor::Fixed(0xaabbcc),
+        ]);
+        assert_eq!(colors[0].resolve(), theme::series_color(1));
+        assert_eq!(colors[2].resolve(), 0xaabbcc);
     }
 }

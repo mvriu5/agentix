@@ -25,6 +25,9 @@ impl CanvasView {
     }
     pub(super) fn paint_visual(&self, window: &mut Window, cx: &App) {
         let color = theme::accent();
+        if let Gesture::Move { align, .. } = &self.gesture {
+            align.paint(self, window);
+        }
         if self.gesture == Gesture::Marquee {
             let a = self.start;
             let b = self.last;
@@ -44,15 +47,23 @@ impl CanvasView {
             drew = true;
         }
         let board = self.board.read(cx);
-        for (id, r) in &self.rects {
-            let Some(b) = board.block(id) else { continue };
+        // Most canvases have no ink. Skip searching the document for each
+        // painted rectangle on every frame.
+        for b in &board.canvas.blocks {
             let active = match &self.gesture {
-                Gesture::Ink(key, p) if key == id => Some(p),
+                Gesture::Ink(key, p) if *key == b.id => Some(p),
                 _ => None,
             };
+            if active.is_none() && b.marks.is_empty() {
+                continue;
+            }
+            let Some(r) = self.rect(&b.id) else { continue };
+            if !self.camera.visible().intersects(&r) {
+                continue;
+            }
             for line in b.marks.iter().chain(active) {
                 let at = |&(x, y): &(f32, f32)| {
-                    self.origin(r)
+                    self.origin(&r)
                         + point(
                             px(x * r.w * self.camera.zoom / 100.),
                             px(y * r.h * self.camera.zoom / 100.),

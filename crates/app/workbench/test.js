@@ -84,22 +84,47 @@ if (document.querySelector("#root button") && document.body.classList.contains("
         await comparison()
         checkLayout("comparison")
         check(root.querySelectorAll("iframe").length === 2, "Slider")
-        reset({ book: { active: 0, profiles: [{ name: "Studio", links: [] }] } })
+        const book = { active: 0, profiles: [{ name: "Studio", links: [] }] }
+        reset({ book, tab: "Willkommen" })
         settings()
-        root.querySelectorAll("button")[1].click()
-        check(root.textContent.includes("+ Integration"), "Settings")
-        root.querySelectorAll("button")[2].click()
+        const displayName = root.querySelector("input")
+        check(!root.querySelector("nav") && root.querySelectorAll("input").length === 1, "Welcome")
+        displayName.value = " "
+        displayName.oninput()
+        check(root.querySelector("button").disabled, "Empty name")
+        displayName.value = " Ada Lovelace "
+        displayName.oninput()
+        root.querySelector("button").click()
+        check(book.profiles[0].name === "Ada Lovelace" && root.querySelector(".avatar").textContent === "AL", "Display name")
+        reset({ book })
+        settings()
+        check(!root.querySelector("select") && root.querySelectorAll("input").length === 1, "Single profile")
+        const appearance = root.querySelectorAll(".theme-options button")
+        appearance[1].click()
+        check(document.documentElement.classList.contains("dark") && appearance[1].getAttribute("aria-pressed") === "true", "Dark mode")
+        appearance[0].click()
+        check(!document.documentElement.classList.contains("dark"), "Light mode")
+        root.querySelectorAll("nav button")[1].click()
+        root.querySelector(".primary").click()
+        root.querySelector("input").value = "owner/project"
+        root.querySelector("select").value = "/forks_count"
+        root.querySelector(".primary").click()
+        const link = book.profiles[0].links[0]
+        check(link.url === "https://api.github.com/repos/owner/project" && link.path === "/forks_count", "GitHub")
+        root.querySelectorAll("nav button")[2].click()
         window.showAccounts([
             { provider: "Codex", email: "test@example.org", windows: [{ minutes: 300, percent: 37 }] },
             { provider: "Claude", tokens: 125 },
         ])
         check(root.querySelector("progress").value === 37 && root.textContent.includes("125 Token"), "Account usage")
+        check(root.querySelector(".codex .ring").style.getPropertyValue("--usage") === "37%", "Usage ring")
         check(root.querySelectorAll(".claude .meter").length === 2 && !root.querySelector(".claude progress"), "Unknown Claude usage")
         window.showAccounts([{provider:"Claude",windows:[
             {minutes:300,percent:0,reset:Date.now()/1000+3600},
             {minutes:10080,percent:61,reset:Date.now()/1000+7200},
         ]}])
         check(Array.from(root.querySelectorAll(".claude progress"), p => p.value).join(",") === "0,61", "Claude windows")
+        check(root.querySelector(".codex progress").value === 37 && !root.textContent.includes("/usage"), "Claude refresh preserves Codex")
         window.showAccounts([{provider:"Claude",windows:[{minutes:300,percent:88,reset:1},{minutes:10080,blocked:true}]}])
         check(!root.querySelector(".claude progress") && root.textContent.includes("Limit erreicht"), "Expired and blocked Claude limits")
         root.classList.remove("settings")

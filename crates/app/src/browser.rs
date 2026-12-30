@@ -40,6 +40,15 @@ struct Viewport {
 
 impl Host {
     #[cfg(any(windows, target_os = "macos"))]
+    fn apply_theme(&self) {
+        if let Some(view) = &self.view {
+            let _ = view.evaluate_script(&format!(
+                "document.documentElement.classList.toggle('dark', {})",
+                theme::is_dark()
+            ));
+        }
+    }
+    #[cfg(any(windows, target_os = "macos"))]
     fn fit(&self) {
         if let (Some(v), Some(web)) = (self.viewport, &self.view) {
             let scale = v.zoom;
@@ -203,6 +212,9 @@ mod native {
             let _ = handle.update(cx, |_, window, _| window.refresh());
             while rx.recv().await.is_ok() {
                 if let Some(host) = weak.upgrade() {
+                    if local {
+                        host.borrow().apply_theme();
+                    }
                     host.borrow().fit();
                 }
                 if weak.upgrade().is_none()
@@ -217,6 +229,12 @@ mod native {
 }
 
 impl Drawer {
+    #[cfg(any(windows, target_os = "macos"))]
+    pub fn apply_theme(&self) {
+        if self.work.is_some() {
+            self.host.borrow().apply_theme();
+        }
+    }
     pub(crate) fn hide(&self) {
         let mut h = self.host.borrow_mut();
         if !h.hidden {
@@ -465,8 +483,11 @@ impl Shell {
         let d = self.browser.as_ref()?;
 
         let width = f32::from(window.viewport_size().width);
+        let settings = d.work.as_ref().is_some_and(|session| session.id.is_empty());
         let w = if d.expanded {
             width - 16.
+        } else if settings {
+            430_f32.min(width - 24.)
         } else {
             (width * 0.49).clamp(480., 960.).min(width - 24.)
         };
@@ -475,7 +496,7 @@ impl Shell {
             .flex()
             .gap(px(4.))
             .items_center()
-            .p(px(10.))
+            .p(px(if settings { 7. } else { 10. }))
             .border_b_1()
             .border_color(theme::border());
         if d.work.is_some() {
@@ -566,7 +587,11 @@ impl Shell {
         if d.host.borrow().failed || !cfg!(any(windows, target_os = "macos")) {
             content = content.child("Vorschau nicht verfügbar · Bitte im Browser öffnen");
         } else {
-            content = content.child("Vorschau wird geladen …");
+            content = content.child(if settings {
+                "Einstellungen werden geladen …"
+            } else {
+                "Vorschau wird geladen …"
+            });
             #[cfg(any(windows, target_os = "macos"))]
             {
                 content = content.child(native::surface(
@@ -651,6 +676,33 @@ mod tests {
         assert!(html.contains("&quot;&lt;script&gt;&amp;"));
         assert!(!html.contains("allow-same-origin"));
     }
+}
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+#[gpui::test]
+fn welcome_persists_the_name_once(cx: &mut gpui::TestAppContext) {
+    let temp = crate::store::tests::Temp::new();
+    let store = std::sync::Arc::new(temp.store());
+    let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(store.clone(), window, cx));
+    shell.update_in(cx, |s, _, cx| {
+        s.welcome(cx);
+        let session = s.browser.as_ref().unwrap().work.as_ref().unwrap();
+        let mut data: serde_json::Value = serde_json::from_str(&session.data).unwrap();
+        assert_eq!(data["tab"], "Willkommen");
+        data["book"]["profiles"][0]["name"] = "Ada".into();
+        let save = serde_json::json!({"book":data["book"],"welcome":true});
+        session.tx.try_send(save.to_string()).unwrap();
+    });
+    cx.run_until_parked();
+    shell.update_in(cx, |s, _, cx| {
+        assert!(s.browser.is_none());
+        s.prefs.update(cx, |p, _| p.flush());
+        s.welcome(cx);
+        assert!(s.browser.is_none());
+    });
+    let saved = store.settings();
+    assert!(saved.name_confirmed);
+    assert_eq!(saved.profiles.active_name(), "Ada");
 }
 
 /// Exercise the actual child WebView without visiting a website or using a saved canvas.
