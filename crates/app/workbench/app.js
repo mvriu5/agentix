@@ -543,35 +543,28 @@ async function dataExplorer() {
                 el(item, "div", "", "bar").style.width = (Math.abs(v) / max) * 100 + "%"
             }
             let actions = row(output)
-            btn(actions, "Diagramm auf Canvas", () =>
-                send({
-                    action: {
-                        type: "create",
-                        kind: "chart",
-                        title: metric.value,
-                        body: { kind: "bar", x: series.map((a) => String(a[0])), series: [{ name: metric.value, data: series.map((a) => a[1]) }] },
-                    },
-                })
-            )
+            btn(actions, "Diagramm auf Canvas", () => send({ action: { type: "dataChart" } }))
             btn(actions, "Als Spreadsheet", () => {
                 let cells = {}
                 ;[header, ...rows.slice(0, 199)].forEach((r, y) => r.slice(0, 26).forEach((v, x) => (cells[String.fromCharCode(65 + x) + (y + 1)] = v)))
                 if (rows.length > 199 || header.length > 26) toast("Ausschnitt · 200 Zeilen und 26 Spalten")
                 send({ action: { type: "create", kind: "tool", title: d.title, body: { tool: "spreadsheet", cells, state: {} } } })
             })
-            btn(actions, "Tabelle auf Canvas", () =>
-                send({
-                    action: {
-                        type: "create",
-                        kind: "grid",
-                        title: d.title,
-                        body: {
-                            columns: header.slice(0, 24).map((label, i) => ({ id: "c" + i, label })),
-                            rows: rows.slice(0, 250).map((a) => Object.fromEntries(a.slice(0, 24).map((x, i) => ["c" + i, x]))),
-                        },
-                    },
-                })
-            )
+            const isNumber = x => typeof x === "number" || (typeof x === "string" && /^-?(0|[1-9]\d*)([.,]\d+)?$/.test(x.trim()))
+            const addGrid = chart => {
+                const sample = rows.slice(0,250)
+                const columns = header.slice(0,24).map((label,i) => ({
+                    id: "c" + i, label, type: sample.every(r => isNumber(r[i])) ? "number" : "text"
+                }))
+                if (rows.length > 250 || header.length > 24) toast("Ausschnitt · maximal 250 Zeilen und 24 Spalten")
+                if (chart && (!sample.length || !columns.some(c => c.type === "number")))
+                    return toast("Für das Diagramm wird eine Zahlenspalte benötigt")
+                const values = sample.map(r => Object.fromEntries(columns.map((col,i) =>
+                    [col.id, col.type === "number" ? number(r[i]) : String(r[i] ?? "")])))
+                send({action:{type:"create", kind:"grid", title:d.title, chart, body:{columns,rows:values}}})
+            }
+            btn(actions, "Tabelle auf Canvas", () => addGrid(false))
+            btn(actions, "Tabelle + Diagramm", () => addGrid(true))
             let t = el(el(output, "div", "", "scroll"), "table"),
                 head = el(t, "tr")
             header.forEach(
@@ -588,7 +581,8 @@ async function dataExplorer() {
                 tr.onclick = () => part("Zeile " + r.join(" · "))
             }
             if (rows.length > 500) el(output, "small", "Vorschau der ersten 500 Zeilen")
-            change({ group: group.value, metric: metric.value, search: q.value, sum, count: rows.length })
+            change({ group: group.value, metric: metric.value, search: q.value, sum, count: rows.length,
+                chart: { labels: series.map(([x]) => String(x)), values: series.map(([,y]) => y) } })
             save({ summary: rows.length + " Zeilen · " + metric.value + " " + sum.toLocaleString("de") })
         }
         draw()
@@ -790,6 +784,46 @@ function graphEditor(floor = false) {
     draw()
     edit()
 }
+// Crop in source pixels, accounting for the letterbox around object-fit: contain.
+function stageImage(source, width, height, points = []) {
+    const w = source.naturalWidth || source.width, h = source.naturalHeight || source.height
+    if (!w || !h || !width || !height) return toast("Bild wird geladen")
+    const fit = Math.min(width / w, height / h)
+    let left = 0, top = 0, right = w, bottom = h
+    if (points.length) {
+        left = w
+        top = h
+        right = bottom = 0
+        for (const [x,y] of points) {
+            const u = (x - 0.5) * width / fit + w / 2, v = (y - 0.5) * height / fit + h / 2
+            left = Math.min(left,u)
+            right = Math.max(right,u)
+            top = Math.min(top,v)
+            bottom = Math.max(bottom,v)
+        }
+        left = Math.max(0,left)
+        right = Math.min(w,right)
+        top = Math.max(0,top)
+        bottom = Math.min(h,bottom)
+    }
+    const sw = right-left, sh = bottom-top
+    if (!(sw >= 1 && sh >= 1)) return toast("Bitte einen Bereich im Bild umkreisen")
+    const out = document.createElement("canvas")
+    try {
+        for (const limit of [1400, 960, 640]) {
+            const scale = Math.min(1,limit/Math.max(sw,sh))
+            out.width = Math.max(1, Math.round(sw*scale))
+            out.height = Math.max(1, Math.round(sh*scale))
+            const ctx = out.getContext("2d")
+            ctx.fillStyle = "white"
+            ctx.fillRect(0,0,out.width,out.height)
+            ctx.drawImage(source,left,top,sw,sh,0,0,out.width,out.height)
+            const jpeg = out.toDataURL("image/jpeg",0.88)
+            if (jpeg.length < 950000) return send({preview:jpeg.split(",")[1]})
+        }
+        toast("Ausschnitt zu groß")
+    } catch { toast("Bild lässt sich nicht ausschneiden") }
+}
 async function gallery() {
     const files = d.files || [],
         urls = files.length
@@ -903,7 +937,12 @@ async function gallery() {
         draw()
         save({ marks })
     })
-    btn(bar, "Im Chat besprechen", () => part("Bild " + (i + 1) + " " + (files[i]?.name || "") + " " + note.value + " · Markierungen siehe marks." + i))
+    btn(bar, "Bild anhängen", () => stageImage(img,layer.width,layer.height))
+    btn(bar, "Markierung anhängen", () => {
+        const points = marks[i]?.at(-1)
+        if (!points?.length) return toast("Erst die Stelle im Bild umkreisen")
+        stageImage(img,layer.width,layer.height,points)
+    })
     if (files.length > 1)
         btn(bar, "Vergleich auf Canvas", () =>
             send({
@@ -955,6 +994,9 @@ async function pdf() {
     const para = el(text, "p")
     async function show(n) {
         i = Math.max(1, Math.min(doc.numPages, n))
+        passage = ""
+        canvas.width = 0
+        para.textContent = ""
         let key = ++token,
             page = await doc.getPage(i)
         if (token !== key) return
@@ -976,7 +1018,16 @@ async function pdf() {
     }
     btn(top, "←", () => show(i - 1))
     btn(top, "→", () => show(i + 1))
-    btn(top, "Seite im Chat", () => part("PDF S. " + i + " " + para.textContent.slice(0, 420)))
+    let passage = ""
+    para.onpointerup = () => {
+        const sel = window.getSelection()
+        passage = para.contains(sel.anchorNode) && para.contains(sel.focusNode) ? sel.toString().trim() : ""
+    }
+    btn(top, "Textstelle übernehmen", () => {
+        if (!passage) return toast("Im Seitentext zuerst eine Passage markieren")
+        send({part: "PDF S. " + i + " · " + passage.slice(0,5900)})
+    })
+    btn(top, "Seite anhängen", () => stageImage(canvas,canvas.width,canvas.height))
     btn(top, "Vergrößern", () => {
         info.hidden = !info.hidden
         body.className = info.hidden ? "" : "split"

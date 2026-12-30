@@ -245,12 +245,18 @@ impl Surface {
         let note = board.clone();
         let reference = board.clone();
         let erase = board.clone();
+        let voice = board.clone();
+        let ink = board.clone();
+        let ink_id = item.id.clone();
         let id = item.id.clone();
         let key = id.clone();
         let marked = board
             .read(cx)
             .block(&id)
             .is_some_and(|b| !b.marks.is_empty());
+        let b = board.read(cx);
+        let actions = crate::board::actions::actions(b.canvas.blocks[item.source].kind, b.selected.len() > 1, marked);
+        let ready = b.selected.iter().all(|id| b.block(id).is_some_and(|b| !b.streaming));
         div()
             .occlude()
             .flex()
@@ -261,11 +267,35 @@ impl Surface {
             .border_color(theme::border())
             .rounded(px(10.))
             .shadow(ui::shadow())
+            .items_center()
+            .when(ready, |el| el.children(actions.iter().enumerate().map(|(i, &(label, action))| {
+                let board = board.clone();
+                ui::button(("object-action", i))
+                    .debug_selector(move || format!("object-action-{i}").into())
+                    .h(px(26.)).px(px(8.)).rounded(px(7.)).text_size(px(12.))
+                    .text_color(theme::accent()).bg(theme::accent().opacity(0.07))
+                    .hover(|el| el.bg(theme::accent().opacity(0.15)))
+                    .child(label)
+                    .on_click(move |_, _, cx| board.update(cx, |b,cx| b.run_action(action,cx)))
+            })))
+            .when(b.selected.len() == 1 && item.panel.is_none(), |el| el.child(
+                ui::icon_button("mark-block", "pencil", "Bereich auf dem Block umkreisen")
+                    .debug_selector(|| "mark-block".into())
+                    .when(b.ink_target.as_ref() == Some(&id), |el| el.bg(theme::accent().opacity(0.20)))
+                    .on_click(move |_, _, cx| ink.update(cx, |b, cx| {
+                        b.ink_target = (b.ink_target.as_ref() != Some(&ink_id)).then(|| ink_id.clone());
+                        cx.notify();
+                    }))
+            ))
+            .when(cfg!(windows), |el| el.child(
+                ui::icon_button("voice-action", "mic", "Zur Auswahl diktieren · erneut klicken zum Beenden")
+                    .on_click(move |_, _, cx| voice.update(cx, |_, cx| cx.emit(crate::board::BoardEvent::Voice)))
+            ))
             .child(
                 ui::icon_button(
                     "reference",
                     "target-block",
-                    "Im Chat bearbeiten · Umschalt+Alt zeichnen · Umschalt+Strg verbinden",
+                    "Eigene Anweisung · Umschalt+Alt zum Markieren",
                 )
                 .on_click(move |_, _, cx| {
                     reference.update(cx, |b, cx| {
@@ -361,11 +391,6 @@ impl Element for Surface {
         });
         let view = self.0.read(cx);
         let board = view.board.read(cx);
-        let linked = board
-            .canvas
-            .blocks
-            .iter()
-            .any(|b| !b.connections.is_empty());
         let mut items = items(board, animate, &self.0, cx);
         for item in &mut items {
             if let Some(panel) = item.panel.as_mut().filter(|p| p.focused) {
@@ -681,7 +706,7 @@ impl Element for Surface {
                     let area = Bounds::new(origin, size(px(rect.w * zoom), px(rect.h * zoom)));
                     let lift = view.heights[&item.id].motion.lift;
                     let moved = item.pinned || lift > 0.;
-                    let fill = if moved || linked {
+                    let fill = if moved {
                         theme::surface()
                     } else {
                         transparent_black()
@@ -821,7 +846,7 @@ impl Surface {
             if phase == DispatchPhase::Capture
                 && area.is_hovered(window)
                 && e.button == MouseButton::Left
-                && e.modifiers.shift
+                && (e.modifiers.shift || view.read(cx).board.read(cx).ink_target.is_some())
                 && view.update(cx, |v, cx| v.visual_start(e, cx))
             {
                 cx.stop_propagation();

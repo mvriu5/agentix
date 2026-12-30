@@ -419,6 +419,12 @@ impl Shell {
                     s.open_tool(id.clone(), cx);
                     return;
                 }
+                #[cfg(windows)]
+                BoardEvent::Voice => {
+                    s.focus_draft = true;
+                    s.toggle_voice(cx);
+                    return;
+                }
                 BoardEvent::Draft(text) => {
                     if text.starts_with("/note ") && !s.input.read(cx).text().is_empty() {
                         s.notice = Some("Bitte zuerst den aktuellen Entwurf abschließen.".into());

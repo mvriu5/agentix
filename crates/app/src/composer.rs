@@ -139,6 +139,7 @@ impl Shell {
     fn selection_chip(&self, cx: &mut Context<Self>) -> Option<Div> {
         let board = self.board.read(cx);
         let label = match board.selected.as_slice() {
+            [] if board.target.is_some() => String::new(),
             [] => return None,
             [id] => {
                 let title = board.block(id).and_then(|block| block.title.clone());
@@ -146,6 +147,20 @@ impl Shell {
             }
             many => format!("{} Blöcke", many.len()),
         };
+        let mut label = label;
+        if board.ink_target.is_some() {
+            label.push_str(" · Bereich umkreisen");
+        }
+        if board.selected.iter().any(|id| board.block(id).is_some_and(|b| !b.marks.is_empty())) {
+            label.push_str(if board.selected.iter().any(|id| board.block(id).is_some_and(|b|
+                !b.marks.is_empty() && b.kind == agentix_core::model::Kind::Image)) {
+                " · Bildausschnitt wird mitgesendet"
+            } else { " · markierter Bereich" });
+        }
+        if board.target.is_some() {
+            if !label.is_empty() { label.push_str(" · "); }
+            label.push_str("Am Zielpunkt einfügen");
+        }
         let chip = div()
             .flex()
             .items_center()

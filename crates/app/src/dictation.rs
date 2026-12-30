@@ -248,6 +248,11 @@ fn dictate(stop: &AtomicBool, tx: &async_channel::Sender<Update>) -> Result<Stri
 
 impl Shell {
     fn toggle_dictation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.input.focus_handle(cx), cx);
+        self.toggle_voice(cx);
+    }
+
+    pub(crate) fn toggle_voice(&mut self, cx: &mut Context<Self>) {
         if let Some(r) = &self.recording {
             r.finish();
             cx.notify();
@@ -255,7 +260,6 @@ impl Shell {
         }
 
         self.notice = None;
-        window.focus(&self.input.focus_handle(cx), cx);
         let recording = Recording::new();
         let stop = recording.stop.clone();
         self.recording = Some(recording);

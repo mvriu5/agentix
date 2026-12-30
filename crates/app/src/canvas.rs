@@ -160,6 +160,7 @@ impl CanvasView {
             cx.subscribe(&board, |view, _, event, _| match event {
                 BoardEvent::Sent => view.follow = true,
                 BoardEvent::FocusTool(_)
+                | BoardEvent::Voice
                 | BoardEvent::Draft(_)
                 | BoardEvent::OpenTool(_)
                 | BoardEvent::Preview { .. } => {}
@@ -542,6 +543,13 @@ impl CanvasView {
         match std::mem::take(&mut self.gesture) {
             Gesture::Marquee => {
                 let (x, y) = self.canvas_point(self.start);
+                if !self.is_drag(position) {
+                    self.board.update(cx, |board, cx| {
+                        board.target = Some(Pin {x, y, w:None});
+                        cx.notify();
+                    });
+                    return;
+                }
                 let (a, b) = self.canvas_point(position);
                 let ids = self
                     .rects

@@ -495,7 +495,8 @@ fn toolbox_marquee_and_ink(cx: &mut TestAppContext) {
     assert_eq!(t.selected(cx).len(), 2);
     gesture(at(10., 10.), at(100., 21.), true, cx);
     t.board(cx, |b| assert!(!b.block("a").unwrap().marks.is_empty()));
-    assert!(t.text(cx).contains("markierter Bereich"));
+    assert!(t.text(cx).is_empty());
+    assert_eq!(t.selected(cx), ["a"]);
 }
 
 #[gpui::test]
@@ -701,4 +702,40 @@ fn local_note_never_falls_through_to_agent(cx: &mut TestAppContext) {
         assert!(!t.board(cx, |b| b.busy()));
     }
     assert_eq!(t.board(cx, |b| b.block("a").unwrap().comments.clone()), ["private"]);
+}
+
+#[gpui::test]
+fn selection_toolbar_builds_a_chart_without_touching_the_draft(cx: &mut TestAppContext) {
+    let (t, cx) = open_blocks(cx, vec![Block {
+        id:"grid".into(), title:Some("Tabelle".into()), kind:agentix_core::model::Kind::Grid,
+        body:r#"{"columns":["name","amount"],"rows":[{"name":"A","amount":42}]}"#.into(),
+        ..Default::default()
+    }]);
+    cx.simulate_input("Entwurf");
+    cx.simulate_click(at(20., 10.), Modifiers::none());
+    let button = cx.debug_bounds("object-action-0").unwrap().center();
+    cx.simulate_click(button, Modifiers::none());
+    t.board(cx, |b| {
+        assert_eq!(b.canvas.blocks.len(), 2);
+        assert!(b.canvas.blocks[1].body.contains("grid.rows.*.amount"));
+        assert!(!b.busy());
+    });
+    assert_eq!(t.text(cx),"Entwurf");
+}
+
+#[gpui::test]
+fn pen_and_destination_work_without_composer_text(cx:&mut TestAppContext) {
+    let (t,cx)=open(cx);
+    cx.simulate_click(at(20., 10.), Modifiers::none());
+    let pencil = cx.debug_bounds("mark-block").unwrap().center();
+    cx.simulate_click(pencil, Modifiers::none());
+    drag(at(12.,10.),at(88.,25.),cx);
+    t.board(cx,|b| assert!(!b.block("a").unwrap().marks.is_empty()));
+    cx.simulate_click(at(350.,420.),Modifiers::shift());
+    t.board(cx, |b| {
+        assert!(b.target.is_some());
+        assert_eq!(b.selected,["a"]);
+    });
+    cx.simulate_keystrokes("escape");
+    t.board(cx, |b| assert!(b.target.is_none()));
 }

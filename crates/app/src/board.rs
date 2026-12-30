@@ -25,7 +25,10 @@ const SAVE_DELAY: Duration = Duration::from_millis(500);
 #[derive(Clone, Debug, PartialEq)]
 pub struct Message {
     pub images: Vec<String>,
+    pub target: Option<Pin>,
     pub text: String,
+    /// Stroke counter for each marked block when this instruction was sent.
+    pub ink: HashMap<String, usize>,
     /// Blocks the message is about.
     pub selected: Vec<String>,
 }
@@ -62,6 +65,7 @@ struct Reply {
     _task: Task<()>,
 }
 
+pub(crate) mod actions;
 mod interactions;
 mod parallel;
 pub(crate) use parallel::{MAX_AGENTS, WorkingAgent};
@@ -69,6 +73,7 @@ pub enum BoardEvent {
     OpenTool(String),
     FocusTool(String),
     Draft(String),
+    Voice,
     Choice(Vec<String>),
     Preview {
         url: String,
@@ -91,6 +96,9 @@ pub struct Board {
     hidden: HashSet<String>,
     pub highlighted: Vec<String>,
     pub selected: Vec<String>,
+    pub target: Option<Pin>,
+    pub ink_target: Option<String>,
+    ink_versions: HashMap<String, usize>,
     pub queue: VecDeque<Message>,
     pub activity: Option<String>,
     pub failure: Option<Failure>,
@@ -135,6 +143,9 @@ impl Board {
             hidden: Default::default(),
             highlighted: vec![],
             selected: vec![],
+            target: None,
+            ink_target: None,
+            ink_versions: HashMap::new(),
             queue: VecDeque::new(),
             activity: None,
             failure: None,
@@ -319,6 +330,7 @@ impl Board {
             .collect();
         self.slots.retain(|id, _| ids.contains(id.as_str()));
         self.selected.retain(|id| ids.contains(id.as_str()));
+        self.ink_target.take_if(|id| !ids.contains(id.as_str()));
         self.frames
             .borrow_mut()
             .retain(|id, _| ids.contains(id.as_str()));
@@ -339,12 +351,46 @@ impl Board {
     // Conversation
 
     pub fn send(&mut self, text: String, cx: &mut Context<Self>) {
-        let text = format!("{text}{}", self.annotation_context());
+        self.send_selected(text, false, cx)
+    }
+
+    fn send_selected(&mut self, text: String, include_images: bool, cx: &mut Context<Self>) {
+        let mut text = format!("{text}{}", self.annotation_context());
+        let mut images: Vec<_> = std::mem::take(&mut self.attachments)
+            .iter()
+            .map(|im| crate::smart::encode(im))
+            .collect();
+        for id in &self.selected {
+            if let Some(block) = self.block(id)
+                && block.kind == agentix_core::model::Kind::Image
+                && (include_images || !block.marks.is_empty())
+            {
+                if images.len() < 4
+                    && let Some(image) = self.selected_image(block, cx)
+                {
+                    images.push(image);
+                    let region = if block.marks.is_empty() {
+                        "whole image"
+                    } else {
+                        "last marked region"
+                    };
+                    text.push_str(&format!("\nAttachment {}: {id} ({region}).", images.len()));
+                } else {
+                    text.push_str(&format!(
+                        "\nNo pixel data available for {id}. Do not infer unseen image details."
+                    ));
+                }
+            }
+        }
+        self.ink_target = None;
+        let target = self.target.take();
+        if let Some(pin) = target {
+            text.push_str(&format!("\nCreate the result as a new block at canvas position ({:.0}, {:.0}). The app pins the first new block there.",pin.x,pin.y));
+        }
         let message = Message {
-            images: std::mem::take(&mut self.attachments)
-                .iter()
-                .map(|im| crate::smart::encode(im))
-                .collect(),
+            ink: self.selected_ink(),
+            target,
+            images,
             text,
             selected: std::mem::take(&mut self.selected),
         };
@@ -365,6 +411,7 @@ impl Board {
         );
         let same_provider = settings.provider == reply.provider;
         if same_provider
+            && message.target.is_none()
             && message.images.is_empty()
             && !message.text.starts_with("/parallel ")
             && match &mut reply.team {
@@ -396,8 +443,18 @@ impl Board {
                 .join("\n");
             next.text.push_str(&format!("\n\nContinue unfinished work from these earlier instructions, respecting the new request above. Do not duplicate completed blocks:\n{previous}"));
             next.images.extend(reply.message.images.iter().cloned());
+            for earlier in reply
+                .pending
+                .iter()
+                .rev()
+                .chain(std::iter::once(&reply.message))
+            {
+                for (id, version) in &earlier.ink {
+                    next.ink.entry(id.clone()).or_insert(*version);
+                }
+            }
         }
-        self.end_reply(cx);
+        self.end_reply(false, cx);
         self.start(next, cx);
     }
 
@@ -531,6 +588,7 @@ impl Board {
             reply.message.text.push_str("\n\n");
             reply.message.text.push_str(&sent.text);
             reply.message.selected.extend(sent.selected);
+            reply.message.ink.extend(sent.ink);
         }
         if let Some(team) = &reply.team
             && !(team.automatic && matches!(event, Event::Session(_)))
@@ -564,13 +622,13 @@ impl Board {
                 // messages need a new turn, in their original order.
                 reply.pending.append(&mut self.queue);
                 self.queue = std::mem::take(&mut reply.pending);
-                self.finish(cx);
+                self.finish(true, cx);
             }
             Event::Failed(text) => {
                 reply.pending.append(&mut self.queue);
                 self.queue = std::mem::take(&mut reply.pending);
                 let message = Some(reply.message.clone());
-                self.end_reply(cx);
+                self.end_reply(false, cx);
                 self.failure = Some(Failure { text, message });
             }
         }
@@ -587,11 +645,14 @@ impl Board {
             let space = self.viewport.get();
             let changed = self.canvas.apply_spatial(op, &self.frames.borrow(), space);
             for id in changed {
-                if self.canvas.blocks.len() > count
-                    && !self.slots.contains_key(&id)
-                    && let Some(block) = self.block_mut(&id)
-                {
-                    block.space = space;
+                if self.canvas.blocks.len() > count && !self.slots.contains_key(&id) {
+                    let target = self.reply.as_mut().and_then(|r| r.message.target.take());
+                    if let Some(block) = self.block_mut(&id) {
+                        block.space = space;
+                        if let Some(pin) = target {
+                            block.pin = Some(pin);
+                        }
+                    }
                 }
                 if !touched.contains(&id) {
                     touched.push(id);
@@ -618,7 +679,7 @@ impl Board {
     }
 
     /// Closes the reply and keeps what was written. Says whether it changed anything.
-    fn end_reply(&mut self, cx: &mut Context<Self>) -> bool {
+    fn end_reply(&mut self, completed: bool, cx: &mut Context<Self>) -> bool {
         let Some(mut reply) = self.reply.take() else {
             return true;
         };
@@ -631,14 +692,23 @@ impl Board {
             let ops = reply.parser.finish();
             self.apply(ops, cx);
         }
+        let bound = actions::bind_new_charts(&mut self.canvas, &reply);
+        if !bound.is_empty() {
+            self.refresh(&bound, cx);
+        }
         self.last_input = None;
         self.activity = None;
+        // Check before clearing ink so an empty reply never counts as an edit.
+        let changed = !self.history.settle(&self.canvas);
+        if completed && changed {
+            self.clear_sent_ink(&reply.message);
+        }
         self.save_soon(cx);
-        !self.history.settle(&self.canvas)
+        changed
     }
 
-    fn finish(&mut self, cx: &mut Context<Self>) {
-        self.end_reply(cx);
+    fn finish(&mut self, completed: bool, cx: &mut Context<Self>) {
+        self.end_reply(completed, cx);
         if let Some(next) = self.queue.pop_front() {
             self.start(next, cx);
         }
@@ -647,7 +717,7 @@ impl Board {
 
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         if self.busy() {
-            self.finish(cx);
+            self.finish(false, cx);
         }
     }
 
@@ -802,7 +872,7 @@ impl Board {
         // Undo takes back the reply as a whole, so it must not go on.
         self.last_input = None;
         self.queue.clear();
-        if self.end_reply(cx)
+        if self.end_reply(false, cx)
             && let Some(canvas) = step(&mut self.history, &self.canvas)
         {
             self.canvas = canvas;
@@ -814,6 +884,7 @@ impl Board {
     }
 
     pub fn select(&mut self, id: &str, add: bool, cx: &mut Context<Self>) {
+        self.ink_target = None;
         let was = self.selected.iter().any(|s| s == id);
         if !add {
             self.selected.clear();
@@ -827,7 +898,8 @@ impl Board {
     }
 
     pub fn deselect(&mut self, cx: &mut Context<Self>) {
-        if !self.selected.is_empty() {
+        self.ink_target = None;
+        if self.target.take().is_some() || !self.selected.is_empty() {
             self.selected.clear();
             cx.notify();
         }

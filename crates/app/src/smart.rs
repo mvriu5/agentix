@@ -183,7 +183,7 @@ impl Shell {
             ] {
                 chips.push((title.into(), prompt.into()))
             }
-        } else if !b.busy()
+        } else if !b.busy() && b.selected.is_empty() && b.target.is_none()
             && let Some(block) = b.selected.last().and_then(|id| b.block(id)).or_else(|| {
                 b.canvas
                     .blocks

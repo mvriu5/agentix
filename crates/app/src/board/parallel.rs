@@ -28,6 +28,18 @@ pub(super) fn workload(text: &str, selected: usize) -> usize {
     let words = lower
         .split(|c: char| !c.is_alphanumeric())
         .collect::<HashSet<_>>();
+    // These are usually two views of one editable source. One author must
+    // know both the table ID and its column names to produce valid bindings.
+    if ["grid", "table", "tabelle"]
+        .iter()
+        .any(|w| words.contains(w))
+        && ["chart", "diagramm", "graph", "kennzahlen", "stats"]
+            .iter()
+            .any(|w| words.contains(w))
+        && items < 2
+    {
+        return 1;
+    }
     let outputs = [
         &["diagramm", "chart", "graph"][..],
         &["tabelle", "table", "grid"],
@@ -357,6 +369,7 @@ impl Board {
                     reply.message.text.push_str("\n\n");
                     reply.message.text.push_str(&sent.text);
                     reply.message.selected.extend(sent.selected);
+                    reply.message.ink.extend(sent.ink);
                 }
                 vec![]
             }
@@ -394,7 +407,7 @@ impl Board {
             reply.prepare_recovery(&self.canvas);
             reply.pending.append(&mut self.queue);
             self.queue = std::mem::take(&mut reply.pending);
-            self.finish(cx);
+            self.finish(errors.is_empty(), cx);
             if !errors.is_empty() {
                 self.failure = Some(Failure {
                     text: errors.join("\n"),
@@ -423,6 +436,7 @@ impl Reply {
                 .map(|block| block.id.clone())
                 .collect();
             if !targets.is_empty() {
+                message.ink.retain(|id, _| targets.contains(id));
                 message.selected = targets;
             }
             message.text = format!(

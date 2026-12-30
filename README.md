@@ -68,12 +68,17 @@ Try "Show the world population since 1950 as an area chart" and then "Turn it in
 
 1. Ask for "A project estimator with a daily rate, a slider for working days, and a discount. Link the inputs to a total and chart."
 2. Move the slider. [Data bindings](docs/bindings.md) recalculate locally. The saved canvas keeps both the formulas and the inputs.
-3. Ask "Place the total to the right of the inputs, group them and draw an arrow to the chart." [Layout commands](docs/spatial.md) move, resize, align, group, connect or duplicate blocks. Select a group via its title or grip. Alt-click or Alt-drag targets just one member.
+3. Ask "Place the total to the right of the inputs, group them and keep the chart linked." [Layout commands](docs/spatial.md) move, resize, align, group or duplicate blocks. Select a group via its title or grip. Alt-click or Alt-drag targets just one member.
 4. Ask "Give me a second scenario with a different daily rate." Use a separate input block for independent assumptions.
 
 Widgets run a bounded set of declarative operations. Their code preview displays JSON. They cannot run shell commands, JavaScript or arbitrary HTML, read files or make network requests. Regular image blocks and the selected agent have separate access described below.
 
 ## Working on the canvas
+
+- Select a block by its title or grip. The floating toolbar offers actions for that block. Select several to compare. AI actions send the selection directly and leave any pending composer text and attachments alone.
+- On a numeric grid, **Diagramm** and **Summen** create linked views locally. Editing a cell updates those views without a model call. If no numeric column is recognized the agent handles the request. A chart created in the file explorer follows its current filter, grouping and metric. **Tabelle + Diagramm** imports an editable copy of up to 250 rows and 24 columns with a chart linked to the copy. Data links are invisible.
+- Select the pencil and circle an area, or hold Shift+Alt while dragging. Choose **Bereich erklären** or dictate your question with the microphone on Windows. Review dictation and press Enter to send. For a loaded native image, the last marked rectangle is sent as an image crop. An image action without a mark sends the loaded image. Other blocks include the mark coordinates. In a gallery, use **Markierung anhängen** to review the crop before sending. PDFs can attach the rendered page or insert selected text with its page number.
+- Shift-click empty space to set a destination for the first new block. Escape clears the destination and selection.
 
 - Click the map button at the bottom right to show or hide the overview. Click a block on the map to move there. The camera follows off-screen changes until you pan or zoom manually.
 - Open the bottom-left view menu to fit all blocks or focus a selection. Presentation starts at the last selected block or the first block in reading order. Use the arrow keys or Space to navigate. Escape restores your view.
@@ -141,7 +146,7 @@ The bundled [Geist](https://github.com/vercel/geist-font) fonts are under the [S
 Ask for a responsive mockup, a quiz, an editable document or a dashboard. The [tool schema](docs/tools.md) describes the component library, shared state and cross-block actions. Edit tools directly on the canvas. Drag a header to move a tool or collapse it to a compact card. Follow-up prompts stay in the composer until you send them.
 
 - Shift-drag from empty space to select several blocks. Shift-Alt-drag over a block to mark a region for chat. Double-click a chart point or scene object to reference it.
-- Shift-Ctrl-drag (Shift-Cmd on macOS) from one block to another for a connection. Tool targets receive the source data in `input`. Use the selection toolbar to add a local comment, then press Enter.
+- Shift-Ctrl-drag (Shift-Cmd on macOS) from one block to a compatible tool for an optional hidden binding. Tool targets receive the source data in `input`. Use the selection toolbar to add a local comment, then press Enter.
 - Drop files or choose **+**. Markdown, text and JSON are stored inline (500 KB maximum). Imported assets are local copies (128 MB per file, 256 MB per batch, 32 files). Exported HTML excludes the local assets. Canvas text, file names, summaries and drawn marks may be included in the model context when you send a message. Local block comments are excluded from the generated prompt.
 - PDF summaries are extracted sentences with page links for the first 60 pages. Scans require embedded text. XLSX reads cell values and cached results, without recalculating formulas. Image analysis measures dimensions, brightness and dominant colors. Media decoding depends on system codecs. Waveforms and local German transcription (Windows with TinyASR) accept media up to 48 MB. Use self-contained GLB or OBJ geometry.
 

@@ -44,6 +44,8 @@ fn run(shell: &mut Shell, name: &str, value: &str, window: &mut Window, cx: &mut
         }),
         "error" => board.update(cx, |board, cx| {
             let message = Message {
+                target: None,
+                ink: Default::default(),
                 images: vec![],
                 text: "Nochmal".into(),
                 selected: vec![],

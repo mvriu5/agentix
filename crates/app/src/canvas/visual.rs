@@ -8,9 +8,10 @@ impl CanvasView {
         Some((pct((x - r.x) / r.w), pct((y - r.y) / r.h)))
     }
     pub(super) fn visual_start(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
+        let pen = self.board.update(cx, |b,_| b.ink_target.take());
         let gesture = match self.hit(e.position, cx) {
-            None => Gesture::Marquee,
-            Some((id, _)) if e.modifiers.alt => Gesture::Ink(
+            None if e.modifiers.shift => Gesture::Marquee,
+            Some((id, _)) if e.modifiers.alt || pen.as_ref() == Some(&id) => Gesture::Ink(
                 id.clone(),
                 self.normalized(&id, e.position).into_iter().collect(),
             ),
@@ -41,12 +42,21 @@ impl CanvasView {
         }
         let mut path = PathBuilder::stroke(px(2.5));
         let mut drew = false;
-        if matches!(self.gesture, Gesture::Link(_)) {
-            path.move_to(self.start);
-            path.line_to(self.last);
-            drew = true;
-        }
         let board = self.board.read(cx);
+        if let Some(pin) = board.target {
+            let at = self.origin(&Rect {
+                x: pin.x,
+                y: pin.y,
+                w: 0.,
+                h: 0.,
+            });
+            for (w, h) in [(20., 2.), (2., 20.)] {
+                window.paint_quad(fill(
+                    Bounds::new(at - point(px(w / 2.), px(h / 2.)), size(px(w), px(h))),
+                    color,
+                ));
+            }
+        }
         // Most canvases have no ink. Skip searching the document for each
         // painted rectangle on every frame.
         for b in &board.canvas.blocks {

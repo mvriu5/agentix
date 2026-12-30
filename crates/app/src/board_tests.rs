@@ -28,9 +28,11 @@ impl Setup {
     fn reply(&self, text: &str, cx: &mut TestAppContext) -> Sender<Event> {
         let (sender, events) = async_channel::unbounded();
         let message = Message {
+            target: None,
+            ink: self.board.read_with(cx, |b, _| b.selected_ink()),
             images: vec![],
             text: text.into(),
-            selected: vec![],
+            selected: self.board.read_with(cx, |b, _| b.selected.clone()),
         };
         self.board.update(cx, |board, cx| {
             let cwd = PathBuf::from("C:/x");
@@ -301,6 +303,7 @@ fn the_view_follows_new_blocks_but_stays_at_the_first_edit(cx: &mut TestAppConte
 fn automatic_tasks_respect_the_toggle_and_explicit_commands() {
     assert!(parallel::tasks("Ändere die Farbe", &[], true).is_none());
     assert!(parallel::tasks("Erstelle aus der Tabelle ein Diagramm", &[], true).is_none());
+    assert!(parallel::tasks("Ergänze Tabelle und Diagramm", &[], true).is_none());
     assert!(parallel::tasks("Verschiebe das Dashboard", &[], true).is_none());
     assert!(
         parallel::tasks(
@@ -312,7 +315,7 @@ fn automatic_tasks_respect_the_toggle_and_explicit_commands() {
     );
     assert!(parallel::tasks("Vergleiche beide", &["a".into(), "b".into()], true).is_none());
     for (prompt, expected) in [
-        ("Ergänze Tabelle und Diagramm", 2),
+        ("Ergänze Plan und Risiken", 2),
         ("- Recherche\n- Entwurf\n- Kosten", 3),
         ("Plan, Kosten, Risiken, Zeitachse und Tabelle", 4),
     ] {
@@ -507,4 +510,146 @@ fn team_retries_only_the_unconfirmed_followup_for_the_missing_lane(cx: &mut Test
         assert_eq!(reply.pending[0].selected, ["b"]);
         b.stop(cx);
     });
+}
+
+#[gpui::test]
+fn grid_actions_and_generated_chart_follow_the_same_edit(cx: &mut TestAppContext) {
+    use actions::Action;
+    use serde_json::Value;
+    let t = setup(cx);
+    let agent = t.reply("Tabelle und Diagramm", cx);
+    t.say(&agent,Event::Text(r#"<block id="sales" type="grid">
+{"columns":["month",{"id":"amount","type":"number"}],"rows":[{"month":"Jan","amount":2},{"month":"Feb","amount":3}]}
+</block>
+<block id="copy" type="chart">
+{"kind":"bar","x":["Jan","Feb"],"series":[{"name":"amount","data":[2,3]}]}
+</block>
+<block id="unrelated" type="chart">
+{"kind":"bar","x":["Jan","Feb"],"series":[{"name":"amount","data":[2,7]}]}
+</block>
+"#.into()),cx);
+    t.say(&agent, Event::Done, cx);
+    t.board.update(cx, |b, cx| {
+        assert!(
+            b.block("copy")
+                .unwrap()
+                .body
+                .contains("sales.rows.*.amount")
+        );
+        assert!(!b.block("unrelated").unwrap().body.contains("$ref"));
+        b.select("sales", false, cx);
+        b.run_action(Action::Chart, cx);
+        b.run_action(Action::Totals, cx);
+        assert!(!b.busy());
+        let next = b.block("sales").unwrap().body.replace(":3", ":8");
+        b.change_value("sales", &next, cx);
+        let views = agentix_core::bindings::resolve(&b.canvas);
+        let data = |i: usize| serde_json::from_str::<Value>(&views[i].body).unwrap();
+        assert_eq!(data(1)["series"][0]["data"][1], 8);
+        assert_eq!(data(3)["series"][0]["data"][1], 8);
+        assert_eq!(data(4)["items"][0]["value"].as_f64(), Some(10.));
+        assert!(
+            b.canvas
+                .blocks
+                .iter()
+                .all(|block| block.connections.is_empty())
+        );
+    });
+}
+
+#[gpui::test]
+fn imported_data_chart_follows_filter(cx: &mut TestAppContext) {
+    use serde_json::json;
+    let t = setup(cx);
+    t.board.update(cx,|b,cx|{
+        b.add_blocks(vec![Block { kind:agentix_core::model::Kind::Tool, body:json!({"tool":"data","state":{"metric":"Amount","chart":{"labels":["A"],"values":[25]}}}).to_string(),..Default::default()}],cx);
+        let id=b.canvas.blocks[0].id.clone();
+        b.action(&id,&json!({"type":"dataChart"}),cx);
+        b.tool_edit(&id,&json!({"state":{"metric":"Cost","chart":{"labels":["B"],"values":[88]}}}),cx);
+        let views=agentix_core::bindings::resolve(&b.canvas);
+        assert!(views[1].body.contains("Cost"));
+        assert!(views[1].body.contains("[88]"));
+    });
+}
+
+#[gpui::test]
+fn import_pair_is_bound_and_undoes_in_one_step(cx: &mut TestAppContext) {
+    use serde_json::json;
+    let t = setup(cx);
+    t.board.update(cx, |b, cx| {
+        b.add_blocks(vec![Block::default()], cx);
+        let id = b.canvas.blocks[0].id.clone();
+        b.action(
+            &id,
+            &json!({"type":"create","kind":"grid","chart":true,
+            "body":{"columns":["month","value"],"rows":[{"month":"Jan","value":12}]}}),
+            cx,
+        );
+        assert_eq!(b.canvas.blocks.len(), 3);
+        let grid = b.canvas.blocks[1].id.clone();
+        assert!(
+            b.canvas.blocks[2]
+                .body
+                .contains(&format!("{grid}.rows.*.value"))
+        );
+        b.undo(cx);
+        assert_eq!(b.canvas.blocks.len(), 1);
+    });
+}
+
+#[gpui::test]
+fn completed_edit_clears_only_its_own_strokes_and_undo_restores_them(cx: &mut TestAppContext) {
+    let t = setup(cx);
+    let agent = t.reply("Start", cx);
+    t.say(&agent, block("a", "alt"), cx);
+    t.say(&agent, block("b", "anderer Block"), cx);
+    t.say(&agent, Event::Done, cx);
+    t.board.update(cx, |b, cx| {
+        b.mark("b", vec![(2., 2.)], cx);
+        b.mark("a", vec![(1., 1.)], cx);
+    });
+    let agent = t.reply("Ändere die Stelle", cx);
+    t.say(&agent, block("a", "neu"), cx);
+    t.board.update(cx, |b, cx| {
+        assert_eq!(b.block("a").unwrap().marks.len(), 1);
+        b.mark("a", vec![(3., 3.)], cx);
+    });
+    t.say(&agent, Event::Done, cx);
+    t.board.update(cx, |b, cx| {
+        assert_eq!(b.block("a").unwrap().marks, [vec![(3., 3.)]]);
+        assert_eq!(b.block("b").unwrap().marks, [vec![(2., 2.)]]);
+        b.undo(cx);
+        assert_eq!(b.block("a").unwrap().marks.len(), 2);
+        b.redo(cx);
+        assert_eq!(b.block("a").unwrap().marks.len(), 1);
+        b.flush();
+    });
+    assert_eq!(
+        t.store.load("1").unwrap().canvas.blocks[0].marks,
+        [vec![(3., 3.)]]
+    );
+}
+
+#[gpui::test]
+fn ink_survives_abort_error_and_empty_reply_until_success(cx: &mut TestAppContext) {
+    let t = setup(cx);
+    let seed = t.reply("Start", cx);
+    t.say(&seed, block("a", "eins"), cx);
+    t.say(&seed, Event::Done, cx);
+    t.board.update(cx, |b, cx| b.mark("a", vec![(1., 1.)], cx));
+    let agent = t.reply("Leerer Versuch", cx);
+    t.say(&agent, Event::Done, cx);
+    let agent = t.reply("Abbruch", cx);
+    t.say(&agent, block("a", "zwei"), cx);
+    t.board.update(cx, Board::stop);
+    let agent = t.reply("Fehler", cx);
+    t.say(&agent, block("a", "drei"), cx);
+    t.say(&agent, Event::Failed("offline".into()), cx);
+    t.board
+        .read_with(cx, |b, _| assert_eq!(b.block("a").unwrap().marks.len(), 1));
+    let agent = t.reply("Ändern", cx);
+    t.say(&agent, block("a", "vier"), cx);
+    t.say(&agent, Event::Done, cx);
+    t.board
+        .read_with(cx, |b, _| assert!(b.block("a").unwrap().marks.is_empty()));
 }

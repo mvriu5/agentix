@@ -380,6 +380,25 @@ impl Shell {
                             s.choose_files(cx);
                             return;
                         }
+                        // Workbench pages can only stage a visible attachment. Sending
+                        // remains a separate native user action.
+                        if let Some(encoded) = msg["preview"].as_str() {
+                            use base64::Engine;
+                            if board.read(cx).attachments.len() >= 4 {
+                                s.notice = Some("Maximal vier Bildanhänge".into());
+                            } else if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded)
+                                && bytes.starts_with(&[0xff, 0xd8, 0xff])
+                            {
+                                board.update(cx, |b,cx| {
+                                    b.attachments.push(std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Jpeg, bytes)));
+                                    b.select(&id, false, cx);
+                                });
+                                s.focus_draft = true;
+                                s.notice = Some("Bildausschnitt angehängt · Frage eingeben oder diktieren".into());
+                            }
+                            cx.notify();
+                            return;
+                        }
                         board.update(cx, |b, cx| {
                             if let Some(patch) = msg.get("patch") {
                                 b.tool_edit(&id, patch, cx);
@@ -393,11 +412,11 @@ impl Shell {
                                 b.action(&id, action, cx);
                             }
                             if let Some(part) = msg["part"].as_str() {
-                                b.select(&id, false, cx);
+                                if b.selected.as_slice() != [id.as_str()] { b.select(&id, false, cx); }
                                 cx.emit(BoardEvent::Draft(format!(
                                     "[{} · {}] ",
                                     id,
-                                    part.chars().take(500).collect::<String>()
+                                    part.chars().take(6000).collect::<String>()
                                 )));
                             }
                         });

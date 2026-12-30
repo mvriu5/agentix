@@ -7,24 +7,38 @@ fn parse(body: &str) -> Option<Value> {
 }
 
 impl Board {
-    pub(crate) fn add_blocks(&mut self, mut blocks: Vec<Block>, cx: &mut Context<Self>) {
+    pub(crate) fn add_blocks(&mut self, blocks: Vec<Block>, cx: &mut Context<Self>) {
+        self.insert_blocks(blocks, false, cx)
+    }
+
+    fn insert_blocks(&mut self, mut blocks: Vec<Block>, chart: bool, cx: &mut Context<Self>) {
         if blocks.is_empty() {
             return;
         }
         self.begin_edit();
         let mut ids = vec![];
-        for block in &mut blocks {
+        blocks.reverse();
+        while let Some(mut block) = blocks.pop() {
             let mut id = store::now();
             while self.block(&format!("item{id}")).is_some() {
                 id += 1;
             }
             block.id = format!("item{id}");
             block.space = self.viewport.get();
+            if let Some(target) = self.target.take() {
+                block.pin = Some(target);
+            }
             ids.push(block.id.clone());
             if self.busy() {
-                self.history.manual_add(block);
+                self.history.manual_add(&block);
             }
-            self.canvas.blocks.push(std::mem::take(block));
+            if chart
+                && block.kind == Kind::Grid
+                && let Some(view) = actions::projection(&block, actions::Action::Chart)
+            {
+                blocks.push(view);
+            }
+            self.canvas.blocks.push(block);
         }
         self.refresh(&ids, cx);
         self.save_soon(cx);
@@ -91,6 +105,29 @@ impl Board {
                     cx.emit(BoardEvent::Choice(vec![target.into()]));
                 }
             }
+            Some("dataChart") => {
+                let Some(source) = self.block(id).and_then(|b| parse(&b.body)) else {
+                    return;
+                };
+                if source["tool"] != "data" || !source["state"]["chart"]["values"].is_array() {
+                    return;
+                }
+                let body = json!({
+                    "kind":"bar", "x":{"$ref": format!("{id}.state.chart.labels")},
+                    "series":[{"name":{"$ref":format!("{id}.state.metric")},
+                               "data":{"$ref":format!("{id}.state.chart.values")}}]
+                });
+                self.add_blocks(
+                    vec![Block {
+                        kind: Kind::Chart,
+                        title: Some("Datenauswertung".into()),
+                        body: body.to_string(),
+                        width: Width::Half,
+                        ..Default::default()
+                    }],
+                    cx,
+                );
+            }
             Some("create") => {
                 let kind = Kind::parse(action["kind"].as_str().unwrap_or("text"));
                 if matches!(kind, Kind::Image | Kind::Svg) {
@@ -103,7 +140,7 @@ impl Board {
                 if body.len() > 1_000_000 {
                     return;
                 }
-                self.add_blocks(
+                self.insert_blocks(
                     vec![Block {
                         kind,
                         title: action["title"].as_str().map(str::to_string),
@@ -111,6 +148,7 @@ impl Board {
                         width: Width::Full,
                         ..Default::default()
                     }],
+                    action["chart"] == true,
                     cx,
                 );
             }
@@ -242,18 +280,8 @@ impl Board {
                 body["input"] = binding;
                 dst.body = body.to_string();
             }
-            if let Some(source) = b.block_mut(from)
-                && !source.connections.contains(&to.to_string())
-            {
-                source.connections.push(to.into());
-            }
         });
         if self.busy() {
-            self.history.manual_block(from, |b| {
-                if !b.connections.iter().any(|id| id == to) {
-                    b.connections.push(to.to_owned());
-                }
-            });
             if let Some(dst) = self
                 .canvas
                 .blocks
@@ -268,7 +296,37 @@ impl Board {
     }
 }
 impl Board {
+    pub(super) fn selected_ink(&self) -> HashMap<String, usize> {
+        self.selected
+            .iter()
+            .filter(|id| self.block(id).is_some_and(|b| !b.marks.is_empty()))
+            .map(|id| {
+                (
+                    id.clone(),
+                    self.ink_versions.get(id).copied().unwrap_or_default(),
+                )
+            })
+            .collect()
+    }
+
+    pub(super) fn clear_sent_ink(&mut self, message: &Message) {
+        for (id, sent) in &message.ink {
+            // New strokes are always at the tail, even after erasing or hitting the 32-line cap.
+            let keep = self
+                .ink_versions
+                .get(id)
+                .copied()
+                .unwrap_or_default()
+                .saturating_sub(*sent);
+            if let Some(block) = self.block_mut(id) {
+                block.marks.drain(..block.marks.len().saturating_sub(keep));
+            }
+        }
+    }
+
     pub fn mark(&mut self, id: &str, line: Vec<(f32, f32)>, cx: &mut Context<Self>) {
+        *self.ink_versions.entry(id.to_owned()).or_default() += 1;
+        self.ink_target = None;
         self.edit(cx, |b| {
             if let Some(block) = b.block_mut(id) {
                 if line.is_empty() {
@@ -288,9 +346,7 @@ impl Board {
                 .manual_block(id, |b| b.marks.clone_from(&src.marks));
         }
         self.selected = vec![id.to_string()];
-        if self.block(id).is_some_and(|b| !b.marks.is_empty()) {
-            cx.emit(BoardEvent::Draft(format!("[{id} · markierter Bereich] ")));
-        }
+        cx.notify();
     }
     pub fn comment(&mut self, id: &str, text: &str, cx: &mut Context<Self>) {
         self.edit(cx, |b| {
